@@ -1,4 +1,5 @@
 #include "yt2/palette.h"
+#include "yt2/boot.h"
 #include "yt2/pictures.h"
 #include "yt2/surface.h"
 #include "yt2/world.h"
@@ -107,11 +108,11 @@ int main(int argc, char **argv)
         return 2;
     }
     if (yt2_pictures_load(argv[1], &pictures) != YT2_STATUS_OK) {
-        fprintf(stderr, "yt2p-render: cannot load %s\n", argv[1]);
+        yt2_error_abort(2);
         return 1;
     }
     if (yt2_world_load(argv[2], &world) != YT2_STATUS_OK) {
-        fprintf(stderr, "yt2p-render: cannot load %s\n", argv[2]);
+        yt2_error_abort(9);
         yt2_pictures_free(&pictures);
         return 1;
     }
