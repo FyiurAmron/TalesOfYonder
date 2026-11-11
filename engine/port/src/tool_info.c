@@ -1,4 +1,5 @@
 #include "yt2/savefile.h"
+#include "yt2/boot.h"
 
 #include <stdio.h>
 
@@ -76,7 +77,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (yt2_save_load(argv[1], &save) != YT2_STATUS_OK) {
-        fprintf(stderr, "yt2p-info: cannot load %s\n", argv[1]);
+        yt2_error_abort(11);
         return 1;
     }
 

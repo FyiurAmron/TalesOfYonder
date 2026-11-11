@@ -1,4 +1,5 @@
 #include "yt2/world.h"
+#include "yt2/boot.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +26,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (yt2_world_load(argv[1], &world) != YT2_STATUS_OK) {
-        fprintf(stderr, "yt2p-world: cannot load %s\n", argv[1]);
+        yt2_error_abort(9);
         return 1;
     }
 

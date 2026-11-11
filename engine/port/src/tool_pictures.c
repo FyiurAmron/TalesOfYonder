@@ -1,4 +1,5 @@
 #include "yt2/pictures.h"
+#include "yt2/boot.h"
 
 #include <stdio.h>
 
@@ -22,7 +23,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (yt2_pictures_load(argv[1], &pictures) != YT2_STATUS_OK) {
-        fprintf(stderr, "yt2p-pictures: cannot load %s\n", argv[1]);
+        yt2_error_abort(2);
         return 1;
     }
 
