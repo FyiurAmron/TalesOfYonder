@@ -1446,7 +1446,8 @@ static void play_map_open(play_state *state, unsigned int item)
         state->legend_map = saved_map;
         state->map_parchment = saved_parchment;
         if (state->have_combat) {
-            yt2_combat_repaint(&state->combat, explore_present, state);
+            yt2_combat_repaint_keep_portraits(&state->combat,
+                                              explore_present, state);
         }
         return;
     }
@@ -1461,7 +1462,8 @@ static void play_map_close(play_state *state)
     state->map_parchment = 0;
     state->legend_line = -1;
     if (state->have_combat) {
-        yt2_combat_repaint(&state->combat, explore_present, state);
+        yt2_combat_repaint_keep_portraits(&state->combat,
+                                          explore_present, state);
     }
     printf("play: map done\n");
 }
@@ -1504,6 +1506,21 @@ static void session_key(play_state *state, const yt2_input_event *event,
             event->scancode == PLAY_SCAN_DOWN ||
             event->scancode == PLAY_SCAN_LEFT ||
             event->scancode == PLAY_SCAN_RIGHT) {
+            if (state->have_combat && state->combat.chest_prompt &&
+                !state->combat.chest_open) {
+                /* Prompt repolls (B1 fn_0A834 ignores arrows):
+                   consumed, silent. */
+                return;
+            }
+            if (state->have_combat && state->combat.chest_open) {
+                /* Modal anim-tick (B1 fn_10E6A on extended keys):
+                   stale render with the modal UI, portraits
+                   retained; no move, no monsters. */
+                yt2_combat_repaint_keep_portraits(
+                    &state->combat, explore_present, state);
+                session_drain_sfx(state);
+                return;
+            }
             /* Formal re-polls arrows (B1 sub_06493: F-keys select,
                the rest is not movement). */
             if (state->have_combat &&
@@ -1537,6 +1554,13 @@ static void session_key(play_state *state, const yt2_input_event *event,
         }
         ascii = session_ascii(event);
         if (ascii == 'D') {
+            /* The modal owns input (B1's fn_073E3 loop has no menu
+               path); silently consumed. */
+            if (state->have_combat &&
+                (state->combat.chest_open ||
+                 state->combat.chest_prompt)) {
+                return;
+            }
             /* B1's formal D (loc_06885) nests the menu with mask
                0x5E; explore uses 0xFE. */
             state->ingametitlemenu_requested = 1;
@@ -1699,6 +1723,15 @@ static void session_click(play_state *state, int x, int y, int right,
             if (state->room.last_sfx != 0u) {
                 printf("play: audio %u sfx %u\n", state->tick,
                        state->room.last_sfx);
+            }
+            if (state->combat.menu_requested) {
+                /* Disk verb: nest the menu like D (no repaint). */
+                state->combat.menu_requested = 0;
+                state->ingametitlemenu_requested = 1;
+                state->ingamemenu_formal = state->combat.menu_formal;
+                state->combat.menu_formal = 0;
+                session_drain_sfx(state);
+                return;
             }
             /* Member packs change under portrait drops; sync the
                block like the key path before the file flush. */
@@ -1992,9 +2025,14 @@ static int run_session(play_state *state, yt2_folder_out *out,
                 /* CONTINUE: B1 re-renders on menu close (loc_00614
                    path); without it the menu base keeps group-8 pic
                    10 over the disk cell and stale ticks never
-                   restore the icon row. */
-                yt2_combat_repaint(&state->combat, explore_present,
-                                   state);
+                   restore the icon row. Portraits stay retained
+                   (B1's gather never repaints them). The gather
+                   also repaints the compass label fresh (the menu
+                   panel pic covers the strip while open). */
+                state->combat.chest_compass_fresh = 1u;
+                yt2_combat_repaint_keep_portraits(&state->combat,
+                                                  explore_present,
+                                                  state);
             }
         }
         if (state->have_combat && state->combat.death_pending &&
@@ -2060,6 +2098,14 @@ static int run_session(play_state *state, yt2_folder_out *out,
             if (state->map_open) {
                 continue;
             }
+            /* Chest prompt/modal (B1's fn_073E3/fn_0795E loops own
+               input): frozen like the map; the modal anim-tick
+               runs on arrow input, never on the wall clock. */
+            if (state->have_combat &&
+                (state->combat.chest_open ||
+                 state->combat.chest_prompt)) {
+                continue;
+            }
             /* The room ticks its own clock/sky/rotation countdowns.
                Idle explore re-renders stale (B1's per-poll fn_10E6A:
                sprites advance under the palette); formal and modal
@@ -2084,11 +2130,17 @@ static int run_session(play_state *state, yt2_folder_out *out,
                     int no_compass = state->room.no_compass;
 
                     /* Formal idle keeps panel and side panel (no plaque
-                       repaint, no compass over the names). */
+                       repaint, no compass over the names); portraits
+                       stay retained too (B1's fn_10E6A never paints
+                       them), so the member border survives ticks. */
                     if (idle_formal) {
                         state->room.no_compass = 1;
+                        yt2_room_render_stale_keep_portraits(
+                            &state->room, &state->surface);
+                    } else {
+                        yt2_room_render_stale(&state->room,
+                                              &state->surface);
                     }
-                    yt2_room_render_stale(&state->room, &state->surface);
                     state->room.no_compass = no_compass;
                 }
                 if (session_present(state, out, presenter, 0) ==
@@ -2128,6 +2180,13 @@ static int run_ingamemenu(play_state *state, yt2_folder_out *out,
                        0u) != YT2_STATUS_OK) {
         fprintf(stderr, "yt2p-play: cannot open the in-game menu\n");
         return YT2_STATUS_ERROR;
+    }
+    if (explore && state->have_combat) {
+        /* fn_0EBD6 opens with fn_06EA4: the side panels wipe, so a pending
+           award or message never paints under the menu. Title menus
+           (fn_0D36C) do not wipe. */
+        yt2_combat_menu_open(&state->combat);
+        yt2_ingamemenu_wipe_side_panels(&state->ingamemenu);
     }
     state->session_mode = 4;
     state->ingamemenu_sfx_seen = 0u;
