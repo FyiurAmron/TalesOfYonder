@@ -64,6 +64,12 @@ int yt2_save_load(const char *path, yt2_save *save)
         yt2_save_free(save);
         return status;
     }
+    /* The free-list head is a live word in the party block (B1
+       v_95FF at block +0x1B0, written by the fn_0A35A flush and
+       loaded with the block); the bump half keeps the port's
+       boot model (memset 0 on load, field bytes preserved). */
+    save->store_free = (uint16_t)((uint16_t)save->bytes[0x1B0u] |
+                       ((uint16_t)save->bytes[0x1B1u] << 8));
     return YT2_STATUS_OK;
 }
 
@@ -115,6 +121,10 @@ int yt2_save_start(const yt2_world *world, yt2_save *save)
         yt2_save_free(save);
         return status;
     }
+    /* New parties reset the store allocator (B1 v_95FD 2 / v_95FF 0);
+       loads keep the memset 0/0 (post-load mints collide like B1). */
+    save->store_bump = 2u;
+    save->store_free = 0u;
     return YT2_STATUS_OK;
 }
 
@@ -135,6 +145,11 @@ int yt2_save_write(const yt2_save *save, const char *path)
     status = yt2_party_write(image + YT2_SAVE_PARTY_OFFSET,
                              YT2_SAVE_PARTY_SIZE, &save->party);
     if (status == YT2_STATUS_OK) {
+        /* Persist the free-list head at its party-block word
+           (B1 v_95FF, block +0x1B0); the bump word's field bytes
+           ride the preserved block like every unnamed word. */
+        image[0x1B0u] = (uint8_t)(save->store_free & 0xFFu);
+        image[0x1B1u] = (uint8_t)(save->store_free >> 8);
         status = yt2_file_save(path, image, save->size);
     }
     free(image);

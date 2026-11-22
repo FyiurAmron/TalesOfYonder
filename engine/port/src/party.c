@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "yt2/endian.h"
+#include "yt2/item_detail.h"
+#include "yt2/savefile.h"
 
 /* Party block offsets (docs/structures.md). */
 #define PARTY_HEADER_GAME_SPEED 0x88u
@@ -15,6 +17,7 @@
 #define PARTY_HEADER_SCENE 0xA2u
 #define PARTY_HEADER_TRANSFER_FLAGS 0x1Au
 #define PARTY_HEADER_ACTIVE 0xA4u
+#define PARTY_HEADER_POOL 0x11Au
 #define PARTY_HEADER_ASSIGNED 0x1ECu
 #define PARTY_HEADER_EXPLORE_FLAGS 0x20u
 #define PARTY_HEADER_MUSIC_ID 0x52u
@@ -56,6 +59,9 @@
 #define CHARACTER_EQUIPMENT 0x13Au
 #define CHARACTER_EFFECTS 0x152u
 #define CHARACTER_FLAGS 0x15Cu
+#define CHARACTER_STAGE_0 0x17Cu
+#define CHARACTER_STAGE_1 0x1A2u
+#define CHARACTER_STAGE_2 0x1C8u
 #define CHARACTER_WEAR 0xBEu
 
 /* Stat block offsets. */
@@ -231,6 +237,25 @@ static void parse_character(const uint8_t *slot, yt2_character *character)
             yt2_read_u16(slot + CHARACTER_EFFECTS + index * 2u);
     }
     character->flags = yt2_read_u16(slot + CHARACTER_FLAGS);
+    {
+        static const unsigned int offs[YT2_CONTAINER_SLOTS] = {
+            CHARACTER_STAGE_0, CHARACTER_STAGE_1, CHARACTER_STAGE_2,
+        };
+
+        for (unsigned int s = 0u; s < YT2_CONTAINER_SLOTS; s++) {
+            const uint8_t *stage = slot + offs[s];
+
+            character->stage[s].id = yt2_read_u16(stage);
+            character->stage[s].count = yt2_read_u16(stage + 2u);
+            character->stage[s].weight = yt2_read_u16(stage + 4u);
+            for (unsigned int c = 0u; c < YT2_CONTAINER_CELLS; c++) {
+                character->stage[s].cells[c].id =
+                    yt2_read_u16(stage + 6u + c * 4u);
+                character->stage[s].cells[c].count =
+                    yt2_read_u16(stage + 8u + c * 4u);
+            }
+        }
+    }
     character->overlay = yt2_read_u16(slot + CHARACTER_OVERLAY);
     for (unsigned int wear = 0; wear < 3u; wear++) {
         character->wear[wear] =
@@ -267,6 +292,12 @@ int yt2_party_parse(const uint8_t *block, size_t size, yt2_party *party)
     for (unsigned int index = 0; index < YT2_PARTY_ACTIVE_MAX; index++) {
         party->active[index] =
             yt2_read_u16(block + PARTY_HEADER_ACTIVE + index * 2u);
+    }
+    for (unsigned int index = 0; index < YT2_POOL_SLOTS; index++) {
+        const uint8_t *item = block + PARTY_HEADER_POOL + index * 4u;
+
+        party->pool[index].id = yt2_read_u16(item);
+        party->pool[index].count = yt2_read_u16(item + 2u);
     }
     for (unsigned int index = 0; index < YT2_PARTY_ASSIGNED_MAX; index++) {
         party->assigned[index] =
@@ -392,6 +423,25 @@ static void write_character(uint8_t *slot, const yt2_character *character)
                       character->effects[index]);
     }
     yt2_write_u16(slot + CHARACTER_FLAGS, character->flags);
+    {
+        static const unsigned int offs[YT2_CONTAINER_SLOTS] = {
+            CHARACTER_STAGE_0, CHARACTER_STAGE_1, CHARACTER_STAGE_2,
+        };
+
+        for (unsigned int s = 0u; s < YT2_CONTAINER_SLOTS; s++) {
+            uint8_t *stage = slot + offs[s];
+
+            yt2_write_u16(stage, character->stage[s].id);
+            yt2_write_u16(stage + 2u, character->stage[s].count);
+            yt2_write_u16(stage + 4u, character->stage[s].weight);
+            for (unsigned int c = 0u; c < YT2_CONTAINER_CELLS; c++) {
+                yt2_write_u16(stage + 6u + c * 4u,
+                              character->stage[s].cells[c].id);
+                yt2_write_u16(stage + 8u + c * 4u,
+                              character->stage[s].cells[c].count);
+            }
+        }
+    }
     yt2_write_u16(slot + CHARACTER_OVERLAY, character->overlay);
     for (unsigned int wear = 0; wear < 3u; wear++) {
         yt2_write_u16(slot + CHARACTER_WEAR + wear * 2u,
@@ -425,6 +475,12 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
         yt2_write_u16(block + PARTY_HEADER_ACTIVE + index * 2u,
                       party->active[index]);
     }
+    for (unsigned int index = 0; index < YT2_POOL_SLOTS; index++) {
+        uint8_t *item = block + PARTY_HEADER_POOL + index * 4u;
+
+        yt2_write_u16(item, party->pool[index].id);
+        yt2_write_u16(item + 2u, party->pool[index].count);
+    }
     for (unsigned int index = 0; index < YT2_PARTY_ASSIGNED_MAX; index++) {
         yt2_write_u16(block + PARTY_HEADER_ASSIGNED + index * 2u,
                       party->assigned[index]);
@@ -445,8 +501,11 @@ unsigned int yt2_party_find_map(const yt2_party *party, unsigned int id)
     if (party == NULL || id == 0u) {
         return 0u;
     }
-    /* The shared pool tier lands with the paperdoll (pool postdates
-       this commit); packs alone decide here. */
+    for (index = 0u; index < YT2_POOL_SLOTS; index++) {
+        if (party->pool[index].id == id) {
+            return id;
+        }
+    }
     for (member = 0u; member < YT2_PARTY_ASSIGNED_MAX; member++) {
         const yt2_character *character;
         unsigned int slot = party->assigned[member];
@@ -462,4 +521,190 @@ unsigned int yt2_party_find_map(const yt2_party *party, unsigned int id)
         }
     }
     return 0u;
+}
+
+/* fn_0CE82 container recursion (sub_0CF91 -> sub_0D016 ->
+   sub_0D08E): scan one store's 8 cells until the first empty one,
+   descending into container cells while depth < 3. */
+static int party_bag_scan(const yt2_party *party, const yt2_items *items,
+                          uint8_t *stores, size_t stores_size,
+                          unsigned int store_index, unsigned int depth,
+                          unsigned int id, uint16_t **cell_id,
+                          uint16_t **cell_count, unsigned int *member_slot,
+                          unsigned int roster_slot)
+{
+    size_t base = (size_t)store_index * YT2_SAVE_STORE_SIZE;
+    uint8_t *store;
+
+    if (stores == NULL || base + YT2_SAVE_STORE_SIZE > stores_size) {
+        return 0;
+    }
+    store = stores + base;
+    for (unsigned int i = 0u; i < YT2_CONTAINER_CELLS; i++) {
+        uint16_t cid = yt2_read_u16(store + 2u + i * 4u);
+        const uint8_t *def;
+
+        if (cid == 0u) {
+            continue; /* B1 scans past holes (sub_0D016) */
+        }
+        if (cid == id) {
+            *cell_id = (uint16_t *)(store + 2u + i * 4u);
+            *cell_count = (uint16_t *)(store + 4u + i * 4u);
+            *member_slot = roster_slot;
+            (void)party;
+            return 1;
+        }
+        if (depth >= 3u) {
+            continue;
+        }
+        def = yt2_item_def(items, cid);
+        if (def != NULL && (yt2_read_u16(def + 12u) & 0x2000u) != 0u &&
+            party_bag_scan(party, items, stores, stores_size,
+                           yt2_read_u16(store + 4u + i * 4u), depth + 1u,
+                           id, cell_id, cell_count, member_slot,
+                           roster_slot)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int yt2_party_bag_find_store(yt2_party *party, const yt2_items *items,
+                             uint8_t *stores, size_t stores_size,
+                             unsigned int store_index, unsigned int id,
+                             uint16_t **cell_id, uint16_t **cell_count,
+                             unsigned int *member_slot,
+                             unsigned int roster_slot)
+{
+    if (party == NULL || items == NULL || stores == NULL ||
+        cell_id == NULL || cell_count == NULL || member_slot == NULL) {
+        return 0;
+    }
+    return party_bag_scan(party, items, stores, stores_size, store_index,
+                          1u, id, cell_id, cell_count, member_slot,
+                          roster_slot);
+}
+
+int yt2_party_bag_find(yt2_party *party, const yt2_items *items,
+                       uint8_t *stores, size_t stores_size,
+                       unsigned int id, uint16_t **cell_id,
+                       uint16_t **cell_count, unsigned int *member_slot)
+{
+    if (party == NULL || items == NULL || stores == NULL ||
+        cell_id == NULL || cell_count == NULL || member_slot == NULL) {
+        return 0;
+    }
+    for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
+        unsigned int roster = party->assigned[m];
+        const yt2_character *member;
+        const yt2_item *bags[YT2_PACK_SLOTS + YT2_EQUIPMENT_SLOTS];
+        unsigned int nbags = 0u;
+
+        if (roster == 0u || roster > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[roster - 1u];
+        for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
+            bags[nbags++] = &member->pack[i];
+        }
+        for (unsigned int i = 0u; i < YT2_EQUIPMENT_SLOTS; i++) {
+            bags[nbags++] = &member->equipment[i];
+        }
+        for (unsigned int b = 0u; b < nbags; b++) {
+            const uint8_t *def;
+
+            if (bags[b]->id == 0u) {
+                continue;
+            }
+            def = yt2_item_def(items, bags[b]->id);
+            if (def == NULL ||
+                (yt2_read_u16(def + 12u) & 0x2000u) == 0u) {
+                continue;
+            }
+            if (party_bag_scan(party, items, stores, stores_size,
+                               bags[b]->count, 1u, id, cell_id,
+                               cell_count, member_slot, roster)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static unsigned int party_bag_count_scan(const yt2_items *items,
+                                         const uint8_t *stores,
+                                         size_t stores_size,
+                                         unsigned int store_index,
+                                         unsigned int depth,
+                                         unsigned int id)
+{
+    size_t base = (size_t)store_index * YT2_SAVE_STORE_SIZE;
+    const uint8_t *store;
+    unsigned int total = 0u;
+
+    if (stores == NULL || base + YT2_SAVE_STORE_SIZE > stores_size) {
+        return 0u;
+    }
+    store = stores + base;
+    for (unsigned int i = 0u; i < YT2_CONTAINER_CELLS; i++) {
+        uint16_t cid = yt2_read_u16(store + 2u + i * 4u);
+        const uint8_t *def;
+
+        if (cid == 0u) {
+            break;
+        }
+        if (cid == id) {
+            total += yt2_read_u16(store + 4u + i * 4u);
+        }
+        if (depth >= 3u) {
+            continue;
+        }
+        def = yt2_item_def(items, cid);
+        if (def != NULL && (yt2_read_u16(def + 12u) & 0x2000u) != 0u) {
+            total += party_bag_count_scan(
+                items, stores, stores_size,
+                yt2_read_u16(store + 4u + i * 4u), depth + 1u, id);
+        }
+    }
+    return total;
+}
+
+unsigned int yt2_party_bag_count(const yt2_party *party,
+                                 const yt2_items *items,
+                                 const uint8_t *stores,
+                                 size_t stores_size, unsigned int id)
+{
+    unsigned int total = 0u;
+
+    if (party == NULL || items == NULL || stores == NULL) {
+        return 0u;
+    }
+    for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
+        unsigned int roster = party->assigned[m];
+        const yt2_character *member;
+
+        if (roster == 0u || roster > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[roster - 1u];
+        for (unsigned int i = 0u; i < YT2_PACK_SLOTS + YT2_EQUIPMENT_SLOTS;
+             i++) {
+            const yt2_item *bag = i < YT2_PACK_SLOTS
+                                      ? &member->pack[i]
+                                      : &member->equipment[i - YT2_PACK_SLOTS];
+            const uint8_t *def;
+
+            if (bag->id == 0u) {
+                continue;
+            }
+            def = yt2_item_def(items, bag->id);
+            if (def == NULL ||
+                (yt2_read_u16(def + 12u) & 0x2000u) == 0u) {
+                continue;
+            }
+            total += party_bag_count_scan(items, stores, stores_size,
+                                          bag->count, 1u, id);
+        }
+    }
+    return total;
 }

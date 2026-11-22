@@ -96,6 +96,22 @@ static int compare_entries(const void *a, const void *b)
     return (int)left->index - (int)right->index;
 }
 
+const char *yt2_class_sheet_name(unsigned int class_id)
+{
+    unsigned int tier;
+    unsigned int index;
+
+    /* fn_0982E: 1..9 tier 0, 11..19 tier 1, 21..29 tier 2
+       (subtract 10 per tier; 10 and 20 never occur). */
+    if (class_id == 0u || class_id > 29u || class_id == 10u ||
+        class_id == 20u) {
+        return "?";
+    }
+    tier = class_id <= 9u ? 0u : (class_id <= 19u ? 1u : 2u);
+    index = class_id - (tier * 10u + 1u);
+    return tier_names[tier][index];
+}
+
 int yt2_classes_load(yt2_classes *classes, const yt2_spells *spells)
 {
     class_entry entries[YT2_CLASSES_MAX_MEMBERS];

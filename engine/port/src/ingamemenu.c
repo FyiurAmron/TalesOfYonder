@@ -775,6 +775,10 @@ static int camp_write_save(yt2_ingamemenu *ingamemenu)
         free(image);
         return YT2_STATUS_ERROR;
     }
+    /* Free-list head word (B1 v_95FF, party block +0x1B0) rides
+       the live allocator, not the parsed party model. */
+    image[0x1B0u] = (uint8_t)(ingamemenu->save->store_free & 0xFFu);
+    image[0x1B1u] = (uint8_t)(ingamemenu->save->store_free >> 8);
     memcpy(ingamemenu->save->bytes, image, ingamemenu->save->size);
     snprintf(path, sizeof(path), "%s/CURGAME", ingamemenu->dir);
     if (yt2_file_save(path, image, ingamemenu->save->size) != YT2_STATUS_OK) {
@@ -832,6 +836,11 @@ static int camp_read_save(yt2_ingamemenu *ingamemenu)
                         ingamemenu->party) != YT2_STATUS_OK) {
         return YT2_STATUS_ERROR;
     }
+    /* The load brings the free-list head in with the block
+       (B1 v_95FF at party +0x1B0). */
+    ingamemenu->save->store_free =
+        (uint16_t)((uint16_t)ingamemenu->save->bytes[0x1B0u] |
+                   ((uint16_t)ingamemenu->save->bytes[0x1B1u] << 8));
     /* Verbatim fixups (the pre-load mask gates the present bits,
        high byte cleared). */
     ingamemenu->party->sound_state &= (uint16_t)~0x05u;
