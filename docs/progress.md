@@ -3331,6 +3331,404 @@ WATCHDOG-ENTRY-STAGED-SEPARATELY
     on both EXIT_MENU paths (main menu + explore/wipe unwind); unit pins
     re-run (CONAN wiped, SQUIRE back, assigned 0), live probe verifies
     the trigger plus fresh CURGAME bytes.
+  - **map keys (B1 tbl_KeyDispatch)**: M=30, W=31, K=47, T=7 filler;
+    L/U are dead there (ignore/unhandled). M/W need mapping tiers
+    (fn_0ABEC 0x200/0x100 bits, read stale); all four need a held map
+    item (fn_0CE82 pool+packs scan, v_5110==0 skips silent, as does
+    the skill-fail path). No formal gate (no handler tests 0x1000).
+    M/W share the WaitKey modal (map-id parametrised); K/T paint
+    instantly (shapes unmapped, unreachable: no reachable save holds
+    map items). sshot s17-s22 pin the gated no-op parity; unit pins
+    30/31 render plus the lookup.
+- 2026-11-20 - M8/B2 new-game reset + map shortcut + loot compass
+  (vanilla-observed):
+  - **new-game (B1 fn_0D36C/fn_1B9D0)**: title entry reloads the WORLD roster
+    template (created chars wiped, SQUIRE/DIANA/YENDOR restored), clears the
+    assignment, and rewrites CURGAME fresh; B2's boot already did this but menu
+    EXIT_MENU (NEWGAME) never re-ran it, so created parties persisted (B1
+    probed: post-NEWGAME DGROUP has assigned 0, slot 0 zeroed, slots 5-7
+    defaults). B2 now re-runs `yt2_save_start` on both EXIT_MENU paths (main
+    menu + explore/wipe unwind); unit pins re-run (CONAN wiped, SQUIRE back,
+    assigned 0), live probe verifies the trigger plus fresh CURGAME bytes.
+  - **use-item keys (B1 tbl_KeyDispatch)**: M=map 30, W=map 31,
+    K=keyring 47, T=hourglass 7 (README: M/K/T use those items);
+    L/U are dead there (ignore/unhandled). M/W need mapping tiers
+    (fn_0ABEC 0x200/0x100 bits, read stale); all four need the
+    fn_0CE82 held-item lookup (pool+packs, v_5110==0 skips silent,
+    as does the skill-fail path). No formal gate (no handler tests
+    0x1000). M/W share the WaitKey modal (map-id parametrised);
+    K/T item UIs unmapped (unreachable: no reachable save holds
+    them). sshot s17-s22 pin the gated no-op parity; unit pins
+    30/31 render plus the lookup.
+  - **loot compass**: B2 painted SOUTH over the award while B1's loot has no
+    compass (frames compared); `award_pending` now suppresses the compass.
+    Neither game blocks on awards (both return; loot persists until next
+    action). Verified faithful, no gate churn.
+  - **also verified faithful (no change)**: S-flight stones, A-melee blood,
+    death/loot, spider approach (all match B1 live); near-spider scale/pose
+    within 1.5% px; menu/title/roster buttons act without press-flash like B1;
+    combat campfire icon flashes 1 frame live.
+  - **intro ESC (needs direction)**: B1 polls ESC only at sparse sub_050DF
+    checkpoints (taps at 100/800 ignored, 300/1400 skip); B2 polls per-tick
+    (taps always skip). Parity means hold-to-skip floppiness; keeping B2 crisp
+    is better UX. User chose crisp (no change).
+  - **gates**: `yt2p-tests: OK`, `port: OK`, `port-combat/cancel/input/live:
+    OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-20 - M8/B2 explore clicks (campfire S, arrow flash, sun/disk menu):
+  - **found**: explore icon row was deferred (campfire/sun/ZZZ/disk clicks dead)
+    and arrow clicks stepped with `present=NULL` (no flash). B1's 0x5B2E verbs
+    (dumped: campfire 239-254, sun 258-273, ZZZ 277-292, disk 296-311) fire S
+    (loc_0073C), D-menu (loc_00758), rest (fn_0E7B2), menu (loc_005E4); arrow
+    clicks inject KeyCodes (shared flash+step).
+  - **fix**: `chest_explore_click` takes present/context (arrows flash),
+    campfire runs the S round (shared icon flash/stones/SFX/damage), sun/disk
+    set `menu_requested` (caller nests menu 0xFE like D); formal disk likewise
+    (0x5E). ZZZ rest stays deferred (unported slice). Verb-box comment corrected
+    (explore campfire/S, formal swords/A).
+  - **verify**: unit pins campfire SFX 29, arrow turn, sun/disk/formal-disk menu
+    flags; live click probe (fixed mouse wire format: family 3,
+    BUTTON=2/QUIT+coords=ABS) verifies campfire stones+SFX, arrow flash+step,
+    disk menu frames. Shot wounds now show (stones touch at hit band like B1
+    2301, SFX, HP damage, blood/kill/loot); B1 has no S-flinch/blood overlay
+    (code clears bit 1, frames confirm), so no further reaction to port.
+  - **gates**: `yt2p-tests: OK`, `port: OK`, `port-combat/cancel/input/live:
+    OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-20 - M8/B2 verb fixes (sun deferred, bow terms, DoT pose cut):
+  - **sun (user catch)**: explore verb 2 is the spell button (fn_0DE48 cast UI,
+    unported), not menu; reverted sun→menu to silent deferred (cast slice, same
+    as C/Z). B1 explore D is cast too; B2's D-menu is kept as shipped
+    convenience until cast ships (noted in code). Disk (verb 4 → loc_005E4 menu)
+    and bow S (verb 1 → loc_0073C) confirmed against the dumped 0x5B2E table +
+    dispatch.
+  - **terms (user catch)**: verb 1 is the bow-and-arrow icon (not campfire);
+    verb 2 is spell (not sun). Comments fixed; ammo is unlimited (wear/breakage
+    only, no depletion).
+  - **disk "stuck"**: reproduced as post-menu S silence with f5064=0xD019
+    (formal engaged); S is unbound in formal in B1 too (no 0x53 in fn_06382, no
+    fn_1C0DA callers there), so nothing to fix — melee (A/swords) is the formal
+    verb (verified blood/loot). Nested menu itself opens/closes cleanly (live
+    probe).
+  - **S-flinch (disputed, evidence)**: B1 explore S-hit (loc_0D814) clears pose
+    bit 1 and calls only SFX/HP/counter/gather/award — no
+    pose/blood/flash/overlay on wound or kill (fn_12EA0 is BCD/drops only);
+    renderer poses on bit-1-set one-shot, which S clears. Spider +9 art equals
+    idle (group-3 pics 32/39 identical, 0px), S1/S2 frames px-identical pre/post
+    (no pose (3px), no blood (scan), no flash (palette normal)). B2 matches on
+    all counts, so no S-flinch to port; asking for the reporter's B1 frame
+    (tick/enemy/mode/screenshot) to compare against.
+  - **pose trigger**: B2 posed on 0x3010 (DoT/pic2, spurious — B1 poses only on
+    bits 1/2, DoT is damage-only per fn_12FF7, pic2 is a second layer); cut to
+    bit1/bit2 only (already correct above).
+  - **gates**: `yt2p-tests: OK`, `port-combat/cancel/input/live: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-20 - exit-to-DOS hang (watchdog + stale link):
+  - **found**: the server exits cleanly on quit (title, embark, nested explore
+    via keys and clicks all verified headless), but the client follows the dead
+    link forever. The first watchdog spun on the unreaped zombie (kill -0
+    succeeds) and a subshell wait cannot reap a sibling under set -e, so it
+    never fired. Also: stale INPUT.BIN replays the previous session's keys on
+    restart (a leftover quit exits the boot).
+  - **fix**: play.sh polls /proc states (zombie-aware, POSIX sh) and stops the
+    surviving side either way; the link files are removed per run. Verified
+    end-to-end with the real client: quit-to-DOS exits play.sh 0 with nothing
+    left, and killing the client takes the server and play.sh down.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-20 - exit-to-DOS hang via play-port.sh (user runs this script):
+  - **found**: the server always exited cleanly (title, embark, nested explore
+    via keys and clicks, loot-then-quit, real-client e2e all verified); the
+    client froze on the dead link because play-port.sh still ran it in the
+    foreground with no watchdog.
+  - **fix**: same /proc-state watchdog as play.sh (either side may exit first).
+    Verified: play-port.sh exits 0 with nothing left.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-20 - loot vs quit-dialog message conflict:
+  - **found**: opening the nested menu with loot pending painted the award under
+    the menu/dialog. B1's nested menu opens with fn_06EA4 (side panels wipe);
+    the port never consumed.
+  - **fix**: nested/wipe menu open consumes the side panels (flags via
+    yt2_combat_menu_open plus a pixel wipe); title menus do not wipe, per B1.
+    Live-verified: loot up at menu-open frame, panel clean from the next frame.
+  - **gates**: `yt2p-tests: OK`, `port-combat/cancel/input/live: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-20 - current-member highlight lost mid-combat:
+  - **found**: the damage applier repaints portraits bare and B1 restores the
+    color-219 border at every member turn handoff (sub_06493); the port never
+    did, so the highlight vanished after the first damage and stayed gone.
+  - **fix**: repaint the border + present on both handoffs, gated on member
+    fitness like B1. Present count 10 -> 11; committed pixel probe asserts the
+    border on the last two presents (fails without the fix).
+  - **gates**: `yt2p-tests: OK`, `port-combat/cancel/input/live: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-20 - current-member border lost at round end (highlight fix part 2):
+  - **found**: the handoff restore covered mid-round, but the formal tail
+    repaint redrew bare portraits once the queue emptied, so the border vanished
+    at every round end and stayed gone while waiting. B1 waits on the last
+    handoff frame (no repaint there).
+  - **fix**: skip the tail repaint when still formal with an empty queue;
+    victory (disengaged) still repaints. The committed probe now drives to round
+    end and asserts the full border on the last present (fails without the fix).
+  - **gates**: `yt2p-tests: OK`, `port: OK`, `port-combat/cancel/input/live:
+    OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-21 - dead members act their turns (formal handoff skips no one):
+  - **found**: B1 hands member turns through sub_06493, which skips attackers
+    with status 0x1C40 (dead/out) silently; the port handed every queued member,
+    so the dead kept attacking. Formal S confirmed a no-op both sides (gate pins
+    no state/sfx delta).
+  - **fix**: one handoff helper (fitness gate + fresh portraits + border +
+    present, fn_171AE mirror) at all three handoff points; unfit members advance
+    the queue without acting. Committed probe latches any handoff-while-dead
+    across 6 rounds (fails with the gate neutered).
+  - **gates**: `yt2p-tests: OK`, `port: OK`, `port-combat/cancel/input/live:
+    OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-21 - active-combatant border disappears live (7 bordered frames/run,
+  16-frame gap mid-formal):
+  - **found**: B1's idle poll (fn_10E6A via fn_1755C) never paints portraits, so
+    the handoff border survives ticks; the port's idle-formal tick called
+    render_stale (portraits=1), wiping the border ~55 ms after every turn. Same
+    class: S pose/kill and menu/map-close repaints used full gathers (B1's
+    gather never touches portraits).
+  - **fix**: portraits-retained repaint variants (yt2_room_render_keep_portraits
+    / yt2_room_render_stale_keep_portraits / yt2_combat_repaint_keep_portraits)
+    at the S repaints, menu/map close, and the idle-formal tick. Live drive now
+    shows one unbroken bordered run (22 frames, 0 gap) vs 7 + 16-frame gap.
+  - **gates**: `yt2p-tests: OK` (new stale-keep pin, fails wired to plain
+    stale), `port: OK`, `port-combat: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-21 - enemy name missing in melee (formal without names):
+  - **found**: the user's recording shows formal frames (border, rotating
+    handoffs) with "NOTHING HERE" over the panel and no ant name. A search side
+    panel stuck before the fight (their arrows never clear it - only F/B/L/R
+    letters and click steps do) is resurrected by every formal repaint, burying
+    the names B1 paints. B1 keeps no side panel retention (fn_135B2's fn_06EA4
+    wipes for the names; gathers clear VRAM) and paints names at every handoff
+    (6x fn_135B2 in sub_06493).
+  - **fix**: gathers consume the side panel (stale/modal repaints still retain),
+    arrow steps wipe it like the other step paths, and handoffs clear+paint
+    names. Same-drive contrast: pre-fix formal shows NOTHING HERE with no name;
+    post-fix shows SPIDER with a clean side panel. Unit test pins per-present
+    name ink (11 failures with the fix neutered).
+  - **gates**: `yt2p-tests: OK`, `port: OK`, `port-combat: OK` (B1-compared
+    video still matches), `live-chest: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-21 - chest prompt/modal does not pause the port (walks, menus, rounds
+  and ticks leak through):
+  - **found**: B1's modal loop (fn_073E3) has no movement, monster, menu or
+    round calls (arrows run the anim tick only; F-keys select), and the prompt
+    picker (fn_0A834) repolls with no ticks at all. The port stepped the party
+    on arrows (plus monster turns/engagement), opened the menu on D, ran formal
+    rounds on A, and advanced clock/sky/rotation on the wall clock through both.
+  - **fix**: prompt arrows consumed silently (no present), modal arrows run one
+    anim-tick repaint, D ignored, formal keys return with rounds waiting, wall
+    ticks frozen like the map. B1 behavior leg: saveload surgery with probe keys
+    inside the prompt/modal passes unchanged (exact 4-step walk pin proves no
+    movement). live_chest pins silence + present deltas (fails pre-fix on the
+    first probe); unit test pins the formal guard.
+  - **gates**: `yt2p-tests: OK`, `port: OK`, `port-combat: OK`, `live-chest:
+    OK`, `live-explore: OK`. `live_combat.py` fails identically pre/post (`S1
+    burst [29, 13]`) - pre-existing, unwired to any runner, left alone.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-21 - enhanced boot flag (YT2_MODE) with intro skip:
+  - **added**: YT2_MODE=enhanced resumes past the intro when the game dir holds
+    prior state (any SAVGAME slot: session plus the in-game menu; lone CURGAME:
+    the title with the resumed roster); unset boots vanilla. The pre-game menu
+    has no Continue over a resumed save (mask 0x71), so LOAD skips it and opens
+    the in-game menu on session entry instead. Unloadable state falls back to a
+    vanilla fresh boot. play-port.sh and port bundles export enhanced; B1/play-c
+    untouched.
+  - **proof**: unit-tested decision (yt2_boot_decide + pure mode match) and a
+    six-way live drive (vanilla/enhanced x
+    empty/curgame/saves/corrupt-slot/garbage) with log + replay frames,
+    including title/menu/explore screenshots.
+  - **gates**: `yt2p-tests: OK`, `port: OK`, `port-combat: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-22 - enhanced embark skips the pre-game menu (deviation):
+  - **asked**: after assembling the party, start in the 3D view instead of the
+    in-game menu (UX + testing).
+  - **change**: `YT2_MODE=enhanced` treats the pre-embark menu as CONTINUE
+    (vanilla keeps it, so existing live scripts run unmodified); loads move to
+    the D menu, which now re-embarks room+combat from the loaded save via a new
+    menu did_load flag (before: the room ran on stale state after a D-menu
+    load). Fresh embark lands in the tavern, D-load lands facing the spider
+    (screenshot-verified).
+  - **gates**: `yt2p-tests: OK`, `live-chest: OK` (unmodified).
+- 2026-11-21 - enhanced TITLE boot inherited the old roster (regression):
+  - **found**: the TITLE path loaded CURGAME, so the assemble screen showed the
+    previous session (reproduced with a ZZZZZ-marked save) instead of vanilla's
+    fresh template. B1 clobbers CURGAME at every boot (fn_1B9D0).
+  - **fix**: TITLE is now a vanilla fresh boot that only skips the cutscene
+    (template written back, intro jumped to the menu); only LOAD resumes, and
+    unloadable files fall back to TITLE. Verified: marked CURGAME boots to the
+    template roster and is clobbered; the six-way boot matrix matches the new
+    rules.
+  - **gates**: `yt2p-tests: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-11-22 - explore top-right panel (minimap/quick access/chapter) vs B1:
+  - **found**: the port never left the chapter state (F5 and the
+    quick-access-grid click were unported/miswired, the minimap a stub,
+    modal/combat residue never restored), so the panel disagreed with B1
+    everywhere except fresh boot.
+  - **fix**: B1's fn_117AC/fn_11836/fn_1270C/fn_1755C/fn_1765A/ fn_176EC ported
+    nearly verbatim - state painter (chapter / quick access + currency pane /
+    9x7 minimap with facing marker) on a room gather callback, F5 toggle (QUICK
+    ACCESS<->MAP with the skill, QUICK ACCESS<->CHAPTER else), region-2 click
+    open/select/close, panel-bit save/restore across modal and formal fight,
+    icon tables byte-verbatim from a DGROUP dump (terrain 60 reads 24, was
+    wrongly zeroed). Flag writes sit at entry points only (a per-repaint write
+    broke the combat gate's A04/A05).
+  - **gates**: `yt2p-tests: OK` (toggle branches, marker facings), `port-combat:
+    OK`, `replay: OK`, `live-chest: OK`, `live-explore: OK` (+ resume);
+    B1-vs-port frames match per state (chapter bare, map tiles + marker, quick
+    access + GOLD COINS:).
+  - **noted, not ported**: explore-quick-access item pick/drop/swap shares the
+    modal code path untouched (works, unpinned live); minimap out-of-window
+    cells read void (B1 reads blind).
+- 2026-11-22 — member inspect pages (fn_16044):
+  - **ask**: per-character inventory and stat screens; B1 has no worn-equipment
+    list (the modal quick access panel covers inventory), so the five side panel
+    pages are the feature: afflictions, training, protections, transports,
+    stats.
+  - **port**: strip-cell dispatch (cells 0-2/3/4/5/6, portrait rect silent),
+    keys 1-4 (stats, explore+formal), formal F1-F4 (sub_09A1D), modal cells
+    (fn_073E3); painters mirror sub_16292/fn_16171/sub_164DD/fn_1620A/sub_16420
+    incl. the comma/dot number formats, transport time windows and the f5062
+    quick-access-open quirk; pages are paint-only (next repaint wipes them, no
+    new state); transport words +0xB6 parsed.
+  - **fixed on the way**: values column is x 241 (0x0F is ink, caught by B1
+    pixels); click trailing repaint wiped pages (member_page flag); explore idle
+    repainted the compass row over page names (now skipped like formal, B1's
+    fn_10E6A never paints it).
+  - **gates**: `yt2p-tests: OK` (strip hit, transport roundtrip, formal
+    key/click/explore click paints), `port-combat: OK`, `replay: OK`,
+    `live-chest: OK`, `live-member: OK` (explore 13 pages, formal stats,
+    doctored values); B1-vs-B2 side panel pixels index-identical (stats1/2,
+    training, protections, transports-blank, afflictions, formal body).
+- 2026-11-22 — stat sheet (fn_09619):
+  - **ask**: the side panel pages were not the requested screens; B1's real
+    per-character stats are F1-F4 + portrait-hold: side panel stats plus bare
+    attribute/combat/skill numbers over the scene, with party highlight toggles
+    (no labels in B1).
+  - **port**: sheet modal (open/switch/toggle/close), F1-F4 in
+    explore/formal/modal, portrait hold latch (6+ ticks), highlight boxes +
+    portrait switching, close leaves numbers stale like B1; idle retains numbers
+    over scene repaints.
+  - **gates**: `yt2p-tests: OK`, `port-combat: OK`, `replay: OK`, `live-chest:
+    OK`, `live-member: OK` (+ sheet open/switch/ toggle/close/hold); B1-vs-B2
+    sheet ink index-identical (0/539).
+- 2026-11-22 — pack/inventory UI (fn_08763):
+  - **ask**: inventory screens had no entry; B1 opens them via P, portrait
+    right-press, strip right-hold and formal P.
+  - **port**: pack modal (member panes with portrait/equipment/ pack/effects,
+    pool grid, F-key/pane switching, pane pickup, portrait drops, close with
+    pool writeback); shared pool header words +0x11A parsed; idle retains panes;
+    item-use verbs, count splits and containers deferred.
+  - **gates**: `yt2p-tests: OK`, `port-combat: OK`, `replay: OK`, `live-chest:
+    OK`, `live-member: OK` (+ pack open/nested sheet/close/press/hold); B1-vs-B2
+    panes and quick access pane index-identical (0 diffs).
+- 2026-11-22 — hold timing + evidence decode fixes:
+  - **holds**: B1 fires holds while the button stays down (6+ ticks); the port
+    fired on release, so held buttons did nothing. Now tick-based at the current
+    cursor (B1's poll); live_chest releases buttons per burst (a stuck down is a
+    real hold now).
+  - **evidence**: B1 reference PNGs rendered 6-bit DAC palettes as 8-bit (4x too
+    dark); re-rendered with proper expansion. Title 0/64000 vs B1; camp chrome
+    matches (cursor/shading aside).
+- 2026-11-22 — paired screenshot gate green (17/17 UI-identical):
+  - **harness** (`tests/sshot/`): B1 captures a deterministic save + settled
+    frames per step; B2 loads the save and captures live; `compare.py` requires
+    byte-identical framebuffer indices over UI rects (scene excluded as
+    time-drifted). b1.py link-checks every input (fails loudly on a lost press);
+    clicks use press trains, toggles single presses with phase calibration, the
+    portrait sheet uses double-presses (yt2game's transition-only seam reports
+    HELD only when a second edge re-latches inside the poll's 6-tick window; a
+    wall-time hold is one edge).
+  - **input model** (all code-read from B1): fn_PollInput classifies
+    press-vs-held via the 6-tick re-test; explore left-press routes regions
+    (viewport search, chapter, icons, side panel link, arrows, strip pages via
+    fn_16044); portrait presses are silent; portrait holds open the sheet
+    (fn_09619); right-press picks single pack panes (fn_085CA); right-hold opens
+    all panes. Sheet/pack/chest modal loops ported incl. nested sheet-in-pack,
+    pane toggles, held-close, 1-4/F-keys and C-to-close.
+  - **port**: sheet panel art reconstructed from four B1 sheet frames
+    (zero-inpaint) + title row (tiered class, level, BCD experience); 505E-bit
+    side panel gate with the key-path always-wipe vs mouse-path gated asymmetry;
+    pack close ends explore+WEST; sheet close erases via the caller's stale
+    repaint; room frozen under sheet/pack like B1's modal loops; pages are
+    silent (SFX 9 is a countdown blip, never set by page paints); P-open plays
+    SFX 1 (loc_0061C).
+  - **gates**: `sh tests/sshot/run.sh` all 17 steps UI-identical; `yt2p-tests:
+    OK`, `port-combat: OK`, `replay: OK`, `live-chest: OK`, `live-member: OK`.
+  - **open**: vanilla hold semantics need a DOSBox-X check (wall-time
+    level-INT33 vs double-press transition-INT33); B2 implements wall-time
+    holds. Countdown SFX 9 wiring (room tick 0x40 bit) deferred. Chest
+    right-viewport-close and strip single-pane pick ported; chapter-examine
+    (fn_1789B) mapped, item verbs deferred.
+- 2026-11-23 — pack verbs + sheet/pack layering + containers:
+  - **input**: exclusive press/hold driver (330 ms window, latched press
+    position); modal time-unfreeze (ticks run, only sheet/pack repaint idle;
+    prompt/map/bare chest hold).
+  - **pack**: take/drop/swap/equip with weight/compat/buzz, equip bonuses incl.
+    effect cells, wear clear, trinket alt icons, silent pickup, pool-take
+    icon/weight; cursor (not carried) dispatch like B1 incl. the icon-0 and
+    currency-take quirks, both pinned.
+  - **examine**: B1 fn_16925 tree (plain gear silent, socket/readable arms);
+    stats receipt is enhanced-only (`YT2_MODE=enhanced`); the 19B42 use modals
+    stay deferred.
+  - **layering**: sheet owns input over pack (B1 nested loops); pack-entry
+    viewport snapshot restores on toggle-off and nested close (B1
+    sub_092F2/091AF/092C2); v_505E boots zero (first-P WEST survives).
+  - **containers**: 3 staging slots per char (0x17C/1A2/1C8), file stores at
+    0x4BC8+index*0x22 (levels head, verified live), right-click stage
+    (pack/cell-11), cell-9 close, grid redirect + open-bag indicators,
+    drop-onto-bag insert with size gates, mint-on-drop allocator (boot 0/0,
+    new-game 2/0), verbatim weight cascades incl. magic-container
+    weightlessness; cell 11/12 compat fixed to B1 (empty-11 takes only bags;
+    text-bit armor needs cell 13 empty).
+  - **evidence**: 23-step B1/B2 layering matrix identical; 5-step cell-11 +
+    5-step pack-bag container matrices identical; bit-exact play-port session
+    replay drove the backdrop fix; unit, port-combat, replay, live-member,
+    live-chest, sshot 17/17 green.
+  - **open**: fn_19B42 use modals, keyring consume (v_9471), roster-delete store
+    free (leak-only; saves stay valid). No separate gem system exists (0x2000 is
+    containers only).
+- 2026-11-24 — creation equipment shares the paperdoll verbs (paperdoll.c):
+  - **roll report unreproduced**: R/r/row-2-click all reroll + repaint in probes
+    (B1 + B2), dispatch + RNG + client ASCII path all check out; awaiting the
+    reporter's repro steps.
+  - **shared core**: fn_1672C/16925/0B3D2/16532 extracted from combat.c into
+    engine/port/src/paperdoll.c (yt2_paperdoll_ctx); pack panes and the creation
+    items stage run the same verbs B1 runs (sub_148C4 calls fn_1672C/16925
+    directly).
+  - **creation fixes**: full 21-cell 0x60F4 table (was 14; E5 + effect cells
+    were dead), right-click wired (was a stub; opens/closes the bag),
+    effect-cell compat, container insert/stage/mint, staged-grid + effect paint.
+  - **latent bugs exposed + fixed**: record never wiped at alloc (sub_146D9) nor
+    ACC bases on roll (sub_15605 head); drop/swap/insert skipped the fn_0B3D2
+    recompute B1's sub_16BE4 runs (stale ACC on equip; no combat test asserted
+    it); insert skipped the fn_1658F pane repaint.
+  - **allocator**: v_95FD/v_95FF live in yt2_save (RAM-only), shared by creation
+    + play; start 2/0, load 0/0 like B1.
+  - **evidence**: 5 B1/B2 creation pairs 0-diff on the paperdoll
+    (drop/insert/open/close/effect); live KEEP persists the bag store + effect;
+    unit, port-combat, replay, sshot green. B1 oracle note: scripted `move`+park
+    clicks flake; `abs` clicks + roll-prefix timing are reliable.
 - 2026-12-09 — M8/B2 chest+pack nesting fix: with a member pack
   open over the chest, all clicks routed to the pack handler and
   chest loot cells were dead (B1 nests fn_08763 inside fn_073E3,

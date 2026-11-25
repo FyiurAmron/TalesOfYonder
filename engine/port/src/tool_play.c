@@ -154,6 +154,9 @@ typedef struct play_state {
     int ingametitlemenu_requested; /* explore D: run the in-game menu nested */
     int ingamemenu_formal; /* formal D: mask 0x5E + combat wide clear */
     int titlemenu_requested; /* N: unwind to the title menu loop */
+    int map_open; /* M/W: modal overhead map (fn_0CE82/fn_123E9) */
+    int map_parchment; /* W: fn_123E9 parchment instead of fn_1217B */
+    unsigned int map_id; /* M=30, W=31 (B1 fixed) */
     yt2_save save;
     int have_save;
     char save_path[1024];
@@ -1244,7 +1247,7 @@ static int session_present(play_state *state, yt2_folder_out *out,
                         state->cursor_x, state->cursor_y) != YT2_STATUS_OK) {
         return YT2_STATUS_ERROR;
     }
-    if (state->session_mode == 3) {
+    if (state->session_mode == 3 && !state->map_open) {
         /* Explore owns rotation phase and the E0-FF sky window. */
         if (yt2_room_palette(&state->room, &state->palette) !=
             YT2_STATUS_OK) {
@@ -1341,6 +1344,111 @@ static void explore_flush_save(play_state *state)
     }
 }
 
+/* Overhead map modal (M: fn_1217B, W: fn_123E9, both WaitKey).
+   M renders the party's current region map (fn_1217B's
+   (y/24)*20 + x/40 index) plus the selected legend line; W blits
+   the pic-6 parchment with the party marker (sub_1255F). Any key
+   closes back to explore; marker clicks select legend lines
+   (sub_03F6B) and stay open. Palette is the world base. */
+static int play_map_render(play_state *state)
+{
+    memset(state->surface.pixels, 0,
+           (size_t)state->surface.width * state->surface.height);
+    if (state->map_parchment) {
+        const yt2_picture_group *group =
+            yt2_pictures_group(&state->pictures, 0u);
+        const uint8_t *pic =
+            yt2_picture_data(&state->pictures, 0u, 6u);
+        yt2_party *party = state->room.party;
+
+        if (group == NULL || pic == NULL ||
+            yt2_surface_blit(&state->surface, 0, 0, pic, group->width,
+                             group->height) != YT2_STATUS_OK) {
+            return YT2_STATUS_ERROR;
+        }
+        if (party != NULL && party->x >= 160u && party->x <= 639u &&
+            party->y >= 48u && party->y <= 239u) {
+            const yt2_picture_group *mark_group =
+                yt2_pictures_group(&state->pictures, 8u);
+            const uint8_t *marker =
+                yt2_picture_data(&state->pictures, 8u, 0x11u);
+
+            if (mark_group == NULL || marker == NULL ||
+                yt2_surface_blit_transparent(
+                    &state->surface,
+                    28 + (int)((party->x - 160u) / 40u) * 24,
+                    23 + (int)((party->y - 48u) / 24u) * 20,
+                    marker, mark_group->width, mark_group->height,
+                    0xFFu) != YT2_STATUS_OK) {
+                return YT2_STATUS_ERROR;
+            }
+        }
+        return YT2_STATUS_OK;
+    }
+    if (yt2_map_view_render_modal(&state->surface, &state->world,
+                                  &state->pictures, state->map_id) !=
+        YT2_STATUS_OK) {
+        return YT2_STATUS_ERROR;
+    }
+    if (state->legend_line >= 0 &&
+        state->legend_map == state->map_id &&
+        yt2_map_view_draw_legend(&state->surface, &state->pictures,
+                                 &state->world,
+                                 (unsigned int)state->legend_line) !=
+            YT2_STATUS_OK) {
+        return YT2_STATUS_ERROR;
+    }
+    return YT2_STATUS_OK;
+}
+
+static void play_map_open(play_state *state, unsigned int item)
+{
+    unsigned int saved_id = state->map_id;
+    int saved_line = state->legend_line;
+    unsigned int saved_map = state->legend_map;
+    int saved_parchment = state->map_parchment;
+    unsigned int map = item;
+
+    /* B1 shows nothing when the map lookup fails (v_5110 == 0);
+       render first and open only on success. Item 30 (fn_1217B)
+       shows the party's current region map; item 31 (fn_123E9)
+       shows the parchment. */
+    state->map_parchment = item == 31u;
+    if (item == 30u && state->room.party != NULL) {
+        yt2_party *party = state->room.party;
+
+        map = (party->y / YT2_WORLD_MAP_TILES_Y) * YT2_WORLD_MAPS_X +
+              party->x / YT2_WORLD_MAP_TILES_X;
+    }
+    state->map_id = map;
+    state->legend_line = -1;
+    state->legend_map = map;
+    if (play_map_render(state) != YT2_STATUS_OK) {
+        state->map_id = saved_id;
+        state->legend_line = saved_line;
+        state->legend_map = saved_map;
+        state->map_parchment = saved_parchment;
+        if (state->have_combat) {
+            yt2_combat_repaint(&state->combat, explore_present, state);
+        }
+        return;
+    }
+    state->map_open = 1;
+    explore_present(state);
+    printf("play: map %u\n", map);
+}
+
+static void play_map_close(play_state *state)
+{
+    state->map_open = 0;
+    state->map_parchment = 0;
+    state->legend_line = -1;
+    if (state->have_combat) {
+        yt2_combat_repaint(&state->combat, explore_present, state);
+    }
+    printf("play: map done\n");
+}
+
 static void session_key(play_state *state, const yt2_input_event *event,
                         int *dirty)
 {
@@ -1369,6 +1477,12 @@ static void session_key(play_state *state, const yt2_input_event *event,
         /* Main-loop dispatch (tbl_KeyDispatch/tbl_ScanDispatch): arrows
            move, D opens the in-game menu, R opens the game menu (unported),
            everything else is silent (loc_00817 ignores ESC/Q/junk). */
+        if (state->map_open) {
+            /* fn_123E9 WaitKey: any key closes the map (consumed). */
+            play_map_close(state);
+            session_drain_sfx(state);
+            return;
+        }
         if (event->scancode == PLAY_SCAN_UP ||
             event->scancode == PLAY_SCAN_DOWN ||
             event->scancode == PLAY_SCAN_LEFT ||
@@ -1441,10 +1555,49 @@ static void session_key(play_state *state, const yt2_input_event *event,
             session_drain_sfx(state);
             return;
         }
+        if ((ascii == 'M' || ascii == 'W' || ascii == 'K' ||
+             ascii == 'T') &&
+            state->have_combat && state->room.party != NULL &&
+            !state->combat.chest_open && !state->combat.chest_prompt) {
+            /* B1's main-loop use-item keys (tbl_KeyDispatch,
+               ASCII-0x20): M=map 30, W=map 31, K=keyring 47,
+               T=hourglass 7 (README: M/K/T use those items).
+               No formal gate (no handler tests 0x1000); L/U are
+               dead there (00817-ignore/0), so they fall through
+               silent below. M/W need mapping tiers (fn_0ABEC
+               bits, read stale like B1); all four need the
+               fn_0CE82 held-item lookup, which fails silently
+               (v_5110==0), as does the skill-fail path
+               (sub_125C7 draws offscreen and restores
+               unpresented). M/W open the WaitKey modal; K/T run
+               their item UIs (fn_02262/fn_18709 shapes unmapped,
+               and unreachable: no reachable save holds them). */
+            unsigned int map = ascii == 'M' ? 30u : ascii == 'W' ? 31u :
+                               ascii == 'K' ? 47u : 7u;
+            unsigned int flags = state->room.party->explore_flags;
+
+            if (ascii == 'M' && (flags & 0x0200u) == 0u) {
+                return;
+            }
+            if (ascii == 'W' && (flags & 0x0100u) == 0u) {
+                return;
+            }
+            if (yt2_party_find_map(state->room.party, map) == 0u) {
+                return;
+            }
+            if (ascii == 'K' || ascii == 'T') {
+                explore_present(state);
+                session_drain_sfx(state);
+                return;
+            }
+            play_map_open(state, map);
+            session_drain_sfx(state);
+            return;
+        }
         if (ascii == 'R' ||
-            ascii == 'M' || ascii == 'P' || ascii == 'S' ||
-            ascii == 'T' || ascii == 'W' || ascii == 'C' ||
-            ascii == 'A' || ascii == 'K' || ascii == 'V' ||
+            ascii == 'P' || ascii == 'S' ||
+            ascii == 'C' ||
+            ascii == 'A' || ascii == 'V' ||
             ascii == ' ' || (ascii >= '1' && ascii <= '4')) {
             fprintf(stderr, "play: explore key %02X unported\n", ascii);
             return;
@@ -1498,6 +1651,24 @@ static void session_click(play_state *state, int x, int y, int right,
         /* Modal/prompt clicks (loot, pack, portraits, opener pick).
            Explore clicks (arrows, portraits, viewport) land in
            later slices; the combat layer ignores them. */
+        if (state->map_open && !right) {
+            unsigned int line;
+
+            /* Marker legend (sub_03F6B); misses change nothing. The
+               W parchment (fn_123E9) has no legend markers. */
+            if (!state->map_parchment &&
+                yt2_map_view_legend_at(&state->world, state->map_id, x,
+                                       y, &line) == YT2_STATUS_OK) {
+                state->legend_line = (int)line;
+                state->legend_map = state->map_id;
+                if (play_map_render(state) == YT2_STATUS_OK) {
+                    explore_present(state);
+                }
+                *dirty = 1;
+            }
+            session_drain_sfx(state);
+            return;
+        }
         if (state->have_combat) {
             /* Presents happen inside (arrows flash/step); the room
                SFX logs like the key path. */
@@ -1852,6 +2023,12 @@ static int run_session(play_state *state, yt2_folder_out *out,
             int idle_explore;
             int idle_formal;
 
+            /* Map modal (fn_123E9 WaitKey): frozen (no ticks,
+               repaints, or presents); input still polls above and
+               presents on open/legend/close. */
+            if (state->map_open) {
+                continue;
+            }
             /* The room ticks its own clock/sky/rotation countdowns.
                Idle explore re-renders stale (B1's per-poll fn_10E6A:
                sprites advance under the palette); formal and modal

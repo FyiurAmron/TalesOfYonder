@@ -226,6 +226,26 @@ int test_party(void)
     CHECK(yt2_party_parse(block, YT2_PARTY_BLOCK_SIZE, NULL) ==
           YT2_STATUS_ERROR);
 
+    {
+        /* fn_0CE82: member 1's pack holds keyring 47; map 30, 31
+           and hourglass 7 are nowhere (no pool tier yet). */
+        yt2_party probe;
+
+        memset(&probe, 0, sizeof(probe));
+        probe.assigned[0] = 1u;
+        probe.assigned[1] = 6u;
+        probe.roster[0].pack[5].id = 47u;
+        CHECK(yt2_party_find_map(&probe, 47u) == 47u);
+        CHECK(yt2_party_find_map(&probe, 30u) == 0u);
+        CHECK(yt2_party_find_map(&probe, 31u) == 0u);
+        CHECK(yt2_party_find_map(&probe, 7u) == 0u);
+        CHECK(yt2_party_find_map(&probe, 0u) == 0u);
+        CHECK(yt2_party_find_map(NULL, 47u) == 0u);
+        /* Unassigned slots never count, fit or not. */
+        probe.roster[3].pack[0].id = 30u;
+        CHECK(yt2_party_find_map(&probe, 30u) == 0u);
+    }
+
     free(block);
     return 0;
 }

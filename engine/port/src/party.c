@@ -427,3 +427,30 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
     }
     return YT2_STATUS_OK;
 }
+
+unsigned int yt2_party_find_map(const yt2_party *party, unsigned int id)
+{
+    unsigned int index;
+    unsigned int member;
+
+    if (party == NULL || id == 0u) {
+        return 0u;
+    }
+    /* The shared pool tier lands with the paperdoll (pool postdates
+       this commit); packs alone decide here. */
+    for (member = 0u; member < YT2_PARTY_ASSIGNED_MAX; member++) {
+        const yt2_character *character;
+        unsigned int slot = party->assigned[member];
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        character = &party->roster[slot - 1u];
+        for (index = 0u; index < YT2_PACK_SLOTS; index++) {
+            if (character->pack[index].id == id) {
+                return id;
+            }
+        }
+    }
+    return 0u;
+}
