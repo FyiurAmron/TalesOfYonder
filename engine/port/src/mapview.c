@@ -53,8 +53,10 @@ static int draw_icon(yt2_surface *surface, const yt2_pictures *pictures,
                             YT2_MAPVIEW_ICON_SIZE);
 }
 
-int yt2_map_view_render(yt2_surface *surface, const yt2_world *world,
-                        const yt2_pictures *pictures, unsigned int map)
+static int map_view_render_impl(yt2_surface *surface,
+                                const yt2_world *world,
+                                const yt2_pictures *pictures,
+                                unsigned int map, int modal)
 {
     char title[64];
     unsigned int map_x;
@@ -78,8 +80,10 @@ int yt2_map_view_render(yt2_surface *surface, const yt2_world *world,
     yt2_surface_clear(surface, 0u);
     yt2_text_draw(surface, YT2_MAPVIEW_TITLE_X, YT2_MAPVIEW_TITLE_Y, title,
                   YT2_MAPVIEW_TITLE_COLOR);
-    yt2_text_draw(surface, YT2_MAPVIEW_HELP_X, YT2_MAPVIEW_HELP_Y,
-                  "SELECT LEGEND OR ESC", YT2_MAPVIEW_HELP_COLOR);
+    if (!modal) {
+        yt2_text_draw(surface, YT2_MAPVIEW_HELP_X, YT2_MAPVIEW_HELP_Y,
+                      "SELECT LEGEND OR ESC", YT2_MAPVIEW_HELP_COLOR);
+    }
 
     map_x = map % YT2_WORLD_MAPS_X;
     map_y = map / YT2_WORLD_MAPS_X;
@@ -103,34 +107,41 @@ int yt2_map_view_render(yt2_surface *surface, const yt2_world *world,
             if (tile == NULL) {
                 return YT2_STATUS_ERROR;
             }
+            /* A missing tile icon skips like the row painter's
+               absent chunk (fn_1244A) instead of failing the map. */
             if (tile->terrain < MAPVIEW_TERRAIN_TYPE_COUNT) {
                 icon = terrain_map_icons[tile->terrain];
-                if (icon != 0u &&
-                    draw_icon(surface, pictures, icon,
-                              YT2_MAPVIEW_MAP_X +
-                                  (int)tile_x * (int)YT2_MAPVIEW_ICON_SIZE,
-                              YT2_MAPVIEW_MAP_Y +
-                                  (int)tile_y * (int)YT2_MAPVIEW_ICON_SIZE,
-                              0) != YT2_STATUS_OK) {
-                    return YT2_STATUS_ERROR;
+                if (icon != 0u) {
+                    (void)draw_icon(surface, pictures, icon,
+                                    YT2_MAPVIEW_MAP_X +
+                                        (int)tile_x *
+                                            (int)YT2_MAPVIEW_ICON_SIZE,
+                                    YT2_MAPVIEW_MAP_Y +
+                                        (int)tile_y *
+                                            (int)YT2_MAPVIEW_ICON_SIZE,
+                                    0);
                 }
             }
             if (tile->object < MAPVIEW_OBJECT_TYPE_COUNT) {
                 icon = object_map_icons[tile->object];
-                if (icon != 0u &&
-                    draw_icon(surface, pictures, icon,
-                              YT2_MAPVIEW_MAP_X +
-                                  (int)tile_x * (int)YT2_MAPVIEW_ICON_SIZE,
-                              YT2_MAPVIEW_MAP_Y +
-                                  (int)tile_y * (int)YT2_MAPVIEW_ICON_SIZE,
-                              1) != YT2_STATUS_OK) {
-                    return YT2_STATUS_ERROR;
+                if (icon != 0u) {
+                    (void)draw_icon(surface, pictures, icon,
+                                    YT2_MAPVIEW_MAP_X +
+                                        (int)tile_x *
+                                            (int)YT2_MAPVIEW_ICON_SIZE,
+                                    YT2_MAPVIEW_MAP_Y +
+                                        (int)tile_y *
+                                            (int)YT2_MAPVIEW_ICON_SIZE,
+                                    1);
                 }
             }
         }
     }
 
-    for (unsigned int index = 0; index < YT2_WORLD_LEGEND_COUNT; index++) {
+    /* The fn_1217B modal paints no legend markers (fn_1244A rows +
+       party marker + coords only). */
+    for (unsigned int index = 0; !modal && index < YT2_WORLD_LEGEND_COUNT;
+         index++) {
         yt2_legend legend;
         int x;
         int y;
@@ -147,12 +158,22 @@ int yt2_map_view_render(yt2_surface *surface, const yt2_world *world,
         y = YT2_MAPVIEW_MAP_Y +
             (int)(legend.y % MAPVIEW_MAP_TILES_Y) *
                 (int)YT2_MAPVIEW_ICON_SIZE;
-        if (draw_icon(surface, pictures, YT2_MAPVIEW_LEGEND_ICON, x, y, 1) !=
-            YT2_STATUS_OK) {
-            return YT2_STATUS_ERROR;
-        }
+        /* A missing legend pic skips (fn_19E12 draws nothing). */
+        (void)draw_icon(surface, pictures, YT2_MAPVIEW_LEGEND_ICON, x, y, 1);
     }
     return YT2_STATUS_OK;
+}
+
+int yt2_map_view_render(yt2_surface *surface, const yt2_world *world,
+                        const yt2_pictures *pictures, unsigned int map)
+{
+    return map_view_render_impl(surface, world, pictures, map, 0);
+}
+
+int yt2_map_view_render_modal(yt2_surface *surface, const yt2_world *world,
+                              const yt2_pictures *pictures, unsigned int map)
+{
+    return map_view_render_impl(surface, world, pictures, map, 1);
 }
 
 static void fill_rect(yt2_surface *surface, int x, int y, unsigned int width,

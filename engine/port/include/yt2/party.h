@@ -191,4 +191,17 @@ void yt2_party_parse_character(const uint8_t *slot, yt2_character *character);
  */
 int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party);
 
+/*
+ * B1's fn_0CE82 held-item lookup: the M/W/K/T key handlers run
+ * only when the party holds that item id (map 30/31, keyring 47,
+ * hourglass 7).  Scans every assigned member's pack (slot +0x11A)
+ * for the id; returns the id, or 0 when no one holds it (B1's
+ * v_5110==0 silent skip).  No fitness test: B1 counts every
+ * assigned slot, fit or not.  The shared pool tier (DGROUP 0x9569)
+ * lands with the paperdoll below, and the +0x13E/+0x17C/save-region
+ * depths stay unmapped (zero in every reachable save).
+ * every reachable save).
+ */
+unsigned int yt2_party_find_map(const yt2_party *party, unsigned int id);
+
 #endif /* YT2_PARTY_H */

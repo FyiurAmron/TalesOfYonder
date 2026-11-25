@@ -61,6 +61,11 @@
 int yt2_map_view_render(yt2_surface *surface, const yt2_world *world,
                         const yt2_pictures *pictures, unsigned int map);
 
+/* The fn_1217B overhead-map modal: same tiles, but no help prompt
+   and no legend markers (save-visited masking is the caller's). */
+int yt2_map_view_render_modal(yt2_surface *surface, const yt2_world *world,
+                              const yt2_pictures *pictures, unsigned int map);
+
 /*
  * Draw one legend line's overlay (marker icon plus text) over an already
  * composed map.  Returns YT2_STATUS_ERROR for missing inputs or an

@@ -88,6 +88,11 @@ int test_mapview(void)
     CHECK(palette != NULL);
     CHECK(checksum(palette->rgb, YT2_PALETTE_SIZE) ==
           UINT64_C(0xE3275EE3AE459FB5));
+    /* In-game map shortcuts (M=30, W=31, B1 fixed). */
+    CHECK(yt2_map_view_render(&surface, &world, &pictures, 30u) ==
+          YT2_STATUS_OK);
+    CHECK(yt2_map_view_render(&surface, &world, &pictures, 31u) ==
+          YT2_STATUS_OK);
     CHECK(yt2_map_view_render(&surface, &world, &pictures, 0u) ==
           YT2_STATUS_ERROR);
     CHECK(yt2_map_view_render(&surface, &world, &pictures,
