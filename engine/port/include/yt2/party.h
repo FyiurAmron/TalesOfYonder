@@ -287,6 +287,11 @@ unsigned int yt2_party_bag_count(const yt2_party *party,
                                  const uint8_t *stores,
                                  size_t stores_size, unsigned int id);
 
+/* fn_19593: zero the four transport counters of each assigned
+   member (stops at the first empty assigned slot). Runs on the
+   clock day wrap and on camp-rest date rollover. */
+void yt2_party_transport_reset(yt2_party *party);
+
 /* fn_0AB61: rederive capacity and base combat bonuses. */
 void yt2_party_rederive(yt2_character *member);
 

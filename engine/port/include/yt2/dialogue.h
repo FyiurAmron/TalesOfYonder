@@ -82,6 +82,8 @@ typedef struct yt2_dialogue {
     int price_visible;
     int price_error;
     int price_healed;
+    int transport_error; /* "YOU ALREADY HAVE ONE OF THOSE!" line */
+    int transport_price_visible;
     int train_receipt_visible;
     int train_info_visible; /* fn_16171 side-panel training info */
     int side_stats_visible; /* bonus-screen side rows retained */
@@ -104,6 +106,9 @@ typedef struct yt2_dialogue {
     uint32_t challenge_reward;
     unsigned int challenge_sfx;
     unsigned int arm_sfx; /* transport sell-back SFX 7 drain (combat) */
+    int transport_bought; /* portrait/page refresh owed (combat) */
+    int transport_info_visible; /* fn_19636 NAME/COST paint */
+    int member_page_pending; /* fn_1620A transports page owed (combat) */
     uint16_t price_type; /* price record's type (v_512A at purchase) */
     uint8_t cost_bcd[4];
     char price_line[40]; /* the "TO ..." line of the price record */
@@ -477,5 +482,36 @@ void yt2_dialogue_challenge_dismiss(const uint8_t *bytes, size_t size,
                                     yt2_party *party, yt2_dialogue *dialogue,
                                     yt2_character *speaker, int quest_live);
 
+/* Transport table (DGROUP 77CCh, 4 entries x 26): name and BCD cost
+   for the icon_sel bit (0x8000/0x4000/0x2000/0x1000), else NULL. */
+const char *yt2_dialogue_transport_name(unsigned int bits);
+int yt2_dialogue_transport_cost(unsigned int bits, uint8_t cost_bcd[4]);
+
+/*
+ * Side-panel transport rows (fn_19299): click ids 2..5 pick the
+ * (id-1)th owned transport by icon_sel bits 15..12.  Remaining
+ * uses gate on the ride's uses (+0x16) and the scene window
+ * (0x1A4..0x474 = day; night needs fly bit 1, day bit 2).
+ * Returns the transport index / remaining count, or -1.
+ */
+int yt2_dialogue_transport_row(unsigned int icon_sel, unsigned int click_id,
+                               unsigned int *index_out);
+int yt2_dialogue_transport_remaining(unsigned int index,
+                                     unsigned int counter,
+                                     unsigned int scene);
+const char *yt2_dialogue_transport_at(unsigned int index);
+
+/* Transport grid pics (fn_19299 overlay): group-9 pic ids by
+   terrain / object id (DGROUP E5B3h/E1D7h tables). */
+unsigned int yt2_dialogue_grid_terrain_pic(unsigned int terrain);
+
+/* Transport grid draw gate (sub_1922E/sub_1924B): map index over
+   40x24-tile maps (20 across); a cell draws when it shares the
+   party's map, or the party mode byte is 1 and the cell's is 2. */
+unsigned int yt2_dialogue_grid_map_index(unsigned int x, unsigned int y);
+int yt2_dialogue_grid_draws(unsigned int party_x, unsigned int party_y,
+                            unsigned int party_mode, unsigned int x,
+                            unsigned int y, unsigned int cell_mode);
+unsigned int yt2_dialogue_grid_object_pic(unsigned int object);
 
 #endif /* YT2_DIALOGUE_H */

@@ -166,12 +166,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "yt2p-room: cannot init room\n");
         return 1;
     }
-    /* Fresh-embark volatile state, then the requested overrides. */
+    /* Fresh-embark volatile state, then the requested overrides.
+       The fresh-embark leg (fn_0D36C) runs fn_0ABEC before the
+       fn_0F2C0 continue; the load leg does not. */
     if (yt2_room_embark(&room, &surface, present_noop, NULL) !=
         YT2_STATUS_OK) {
         fprintf(stderr, "yt2p-room: cannot embark\n");
         return 1;
     }
+    yt2_room_update_skill_flags(&save.party);
     save.party.x = (uint16_t)pos_x;
     save.party.y = (uint16_t)pos_y;
     save.party.facing = (uint16_t)facing;

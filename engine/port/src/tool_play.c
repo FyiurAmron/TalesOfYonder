@@ -1446,6 +1446,95 @@ static int play_map_render(play_state *state)
             YT2_STATUS_OK) {
         return YT2_STATUS_ERROR;
     }
+    /* fn_1217B (M modal) masks to save-visited tiles (fn_1244A row
+       painter) with no help text, plus the facing party marker. The
+       F1 help view (fn_02F86) shows the file bitmap instead. */
+    {
+        yt2_party *party = state->room.party;
+        const uint8_t *void_icon =
+            yt2_picture_data(&state->pictures, YT2_MAPVIEW_PICTURE_GROUP,
+                             YT2_MAPVIEW_VOID_ICON);
+        unsigned int map_x = state->map_id % YT2_WORLD_MAPS_X;
+        unsigned int map_y = state->map_id / YT2_WORLD_MAPS_X;
+        unsigned int tx;
+        unsigned int ty;
+
+        if (void_icon == NULL) {
+            return YT2_STATUS_ERROR;
+        }
+        for (ty = 0; ty < YT2_WORLD_MAP_TILES_Y; ty++) {
+            for (tx = 0; tx < YT2_WORLD_MAP_TILES_X; tx++) {
+                unsigned int gx =
+                    map_x * YT2_WORLD_MAP_TILES_X + tx;
+                unsigned int gy =
+                    map_y * YT2_WORLD_MAP_TILES_Y + ty;
+
+                if (!yt2_room_visited_at(&state->room, gx, gy) &&
+                    yt2_surface_blit(&state->surface,
+                                      (int)tx * (int)YT2_MAPVIEW_ICON_SIZE,
+                                      (int)YT2_MAPVIEW_MAP_Y +
+                                          (int)ty *
+                                              (int)YT2_MAPVIEW_ICON_SIZE,
+                                      void_icon, YT2_MAPVIEW_ICON_SIZE,
+                                      YT2_MAPVIEW_ICON_SIZE) !=
+                        YT2_STATUS_OK) {
+                    return YT2_STATUS_ERROR;
+                }
+            }
+        }
+        if (party != NULL) {
+            unsigned int pic = (party->facing & 0x8000u) != 0u ? 0u :
+                               (party->facing & 0x4000u) != 0u ? 2u :
+                               (party->facing & 0x1000u) != 0u ? 1u : 3u;
+            const uint8_t *marker = yt2_picture_data(
+                &state->pictures, YT2_MAPVIEW_PICTURE_GROUP, pic);
+            unsigned int mx = party->x % YT2_WORLD_MAP_TILES_X;
+            unsigned int my = party->y % YT2_WORLD_MAP_TILES_Y;
+
+            /* sub_124AA door adjust: on a code-6/7 illusion-door
+               cell (f5064&4 gate), one marker axis comes from the
+               door record word instead of the party tile. */
+            if ((state->room.f5064 & 4u) != 0u) {
+                uint16_t words[13];
+                int locked_path = 0;
+                int open_bit = 0;
+                uint16_t stamp = 0u;
+                unsigned int code = yt2_room_door_check(
+                    &state->room, party->x, party->y, &stamp);
+
+                if ((code == 6u || code == 7u) &&
+                    yt2_room_door_record(&state->room, party->x, party->y,
+                                         words, &locked_path,
+                                         &open_bit)) {
+                    if (code == 6u) {
+                        my = words[1] % YT2_WORLD_MAP_TILES_Y;
+                    } else {
+                        mx = words[1] % YT2_WORLD_MAP_TILES_X;
+                    }
+                }
+            }
+
+            if (marker == NULL ||
+                yt2_surface_blit_transparent(
+                    &state->surface,
+                    (int)mx * (int)YT2_MAPVIEW_ICON_SIZE,
+                    (int)YT2_MAPVIEW_MAP_Y +
+                        (int)my * (int)YT2_MAPVIEW_ICON_SIZE,
+                    marker, YT2_MAPVIEW_ICON_SIZE,
+                    YT2_MAPVIEW_ICON_SIZE, 0xFFu) != YT2_STATUS_OK) {
+                return YT2_STATUS_ERROR;
+            }
+            /* loc_12341: POSITION x - y (946F bit 800h). */
+            if ((party->explore_flags & 0x0800u) != 0u) {
+                char coords[24];
+
+                snprintf(coords, sizeof(coords), "POSITION %u - %u",
+                         party->x % YT2_WORLD_MAP_TILES_X,
+                         party->y % YT2_WORLD_MAP_TILES_Y);
+                yt2_text_draw(&state->surface, 220, 0, coords, 0x0Fu);
+            }
+        }
+    }
     return YT2_STATUS_OK;
 }
 
@@ -1611,6 +1700,24 @@ static void session_key(play_state *state, const yt2_input_event *event,
             event->scancode == PLAY_SCAN_DOWN ||
             event->scancode == PLAY_SCAN_LEFT ||
             event->scancode == PLAY_SCAN_RIGHT) {
+            if (state->have_combat && state->combat.cast_open) {
+                /* Cast navigation: Up/Down = prev/next spell. */
+                if (yt2_combat_cast_page_key(&state->combat,
+                                             event->scancode,
+                                             explore_present, state) ==
+                    YT2_STATUS_OK) {
+                    explore_flush_save(state);
+                    session_drain_sfx(state);
+                }
+                return;
+            }
+            if (state->have_combat && state->combat.transfer_open) {
+                return;
+            }
+            if (state->have_combat && state->combat.transport_info_open) {
+                /* fn_19299 wait loop: arrows re-poll, never step. */
+                return;
+            }
             if (state->have_combat && state->combat.chest_prompt &&
                 !state->combat.chest_open) {
                 /* Prompt repolls (B1 fn_0A834 ignores arrows):
@@ -1658,6 +1765,19 @@ static void session_key(play_state *state, const yt2_input_event *event,
             return;
         }
         ascii = session_ascii(event);
+        if (state->have_combat &&
+            (state->combat.transfer_open || state->combat.cast_open ||
+             state->combat.transport_info_open)) {
+            /* Modal editors own every key (password typing must not
+               step the party or open the D menu; the fn_19299 wait
+               loop takes ESC itself). */
+            if (yt2_combat_key(&state->combat, ascii, explore_present,
+                               state) == YT2_STATUS_OK) {
+                explore_flush_save(state);
+            }
+            session_drain_sfx(state);
+            return;
+        }
         if (ascii == 'D') {
             /* The modal owns input (B1's fn_073E3 loop has no menu
                path); silently consumed. */
@@ -1682,6 +1802,19 @@ static void session_key(play_state *state, const yt2_input_event *event,
                 explore_flush_save(state);
             }
             session_drain_sfx(state);
+            return;
+        }
+        if (event->ascii == 0u && state->have_combat &&
+            state->combat.cast_open &&
+            (event->scancode == 0x49u || event->scancode == 0x51u ||
+             event->scancode == 0x48u || event->scancode == 0x50u)) {
+            /* Cast paging keys (PgUp/PgDn/Home/End). */
+            if (yt2_combat_cast_page_key(&state->combat, event->scancode,
+                                         explore_present, state) ==
+                YT2_STATUS_OK) {
+                explore_flush_save(state);
+                session_drain_sfx(state);
+            }
             return;
         }
         if (ascii == ' ' && state->have_combat) {
@@ -2322,6 +2455,13 @@ static int run_session(play_state *state, yt2_folder_out *out,
                                                   state);
             }
         }
+        if (state->have_combat && state->combat.exit_pending) {
+            /* Stairs interlude done (fn_01488 tail): save + exit. */
+            state->combat.exit_pending = 0;
+            printf("play: stairs exit\n");
+            explore_flush_save(state);
+            *running = 0;
+        }
         if (state->have_combat && state->combat.death_pending &&
             state->session_mode == 3) {
             /* Wipe (fn_15FBC): the death screen is painted; the
@@ -2399,7 +2539,13 @@ static int run_session(play_state *state, yt2_folder_out *out,
                  (state->combat.chest_open ||
                   state->combat.chest_prompt ||
                   state->combat.sheet_open != 0u ||
-                  state->combat.pack_open != 0u));
+                  state->combat.pack_open != 0u ||
+                  state->combat.dialogue_open ||
+                  state->combat.dialogue_picker_open ||
+                  state->combat.cast_open ||
+                  state->combat.transport_info_open ||
+                  state->combat.transfer_open ||
+                  state->combat.stairs_show));
             /* The room ticks its own clock/sky/rotation countdowns.
                Idle explore re-renders stale (B1's per-poll fn_10E6A:
                sprites advance under the palette); formal and modal

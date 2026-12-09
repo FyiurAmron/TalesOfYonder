@@ -548,6 +548,27 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
     return YT2_STATUS_OK;
 }
 
+void yt2_party_transport_reset(yt2_party *party)
+{
+    unsigned int member;
+
+    if (party == NULL) {
+        return;
+    }
+    for (member = 0u; member < YT2_PARTY_ASSIGNED_MAX; member++) {
+        unsigned int slot = party->assigned[member];
+        unsigned int ride;
+
+        /* fn_19593 stops the whole loop at the first empty slot. */
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            break;
+        }
+        for (ride = 0u; ride < YT2_TRANSPORT_SLOTS; ride++) {
+            party->roster[slot - 1u].transport[ride] = 0u;
+        }
+    }
+}
+
 unsigned int yt2_party_find_map(const yt2_party *party, unsigned int id)
 {
     unsigned int index;

@@ -319,6 +319,10 @@ int yt2_room_door_unlock(yt2_room *room, unsigned int x, unsigned int y);
    in the blocked set, current cell not a step-action cell). */
 int yt2_room_camp_allowed(const yt2_room *room);
 
+/* Visited-bit read (fn_19299 destination pick legality). */
+int yt2_room_visited_at(const yt2_room *room, unsigned int x,
+                        unsigned int y);
+
 
 int yt2_room_relocate(yt2_room *room);
 
@@ -403,6 +407,4 @@ void yt2_room_monster_turn(yt2_room *room);
  */
 int yt2_room_palette(const yt2_room *room, yt2_palette *palette);
 
-int yt2_room_visited_at(const yt2_room *room, unsigned int x,
-                             unsigned int y);
 #endif /* YT2_ROOM_H */

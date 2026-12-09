@@ -446,6 +446,12 @@ static int room_visited(const yt2_room *room, unsigned int x, unsigned int y)
     return (bytes[x / 8u] & (uint8_t)(0x80u >> (x % 8u))) != 0;
 }
 
+int yt2_room_visited_at(const yt2_room *room, unsigned int x,
+                        unsigned int y)
+{
+    return room_visited(room, x, y);
+}
+
 static void room_set_visited(yt2_room *room, unsigned int x, unsigned int y)
 {
     uint8_t *bytes = room_save_bytes(room, YT2_SAVE_OBJECTS_OFFSET +
@@ -3269,7 +3275,7 @@ static void room_flash_arrow(yt2_room *room, yt2_surface *dst,
 
 /* fn_1203A: mark the current plus the ahead row/column visited (window +
    save). North/south mark two rows, east/west two columns. */
-static void room_probe_neighbours(yt2_room *room)
+void yt2_room_probe_neighbours(yt2_room *room)
 {
     int dx;
     int dy;
@@ -3436,7 +3442,7 @@ static void room_move_once(yt2_room *room)
 {
     room->party->x = (uint16_t)((int)room->party->x + room->step_dx);
     room->party->y = (uint16_t)((int)room->party->y + room->step_dy);
-    room_probe_neighbours(room);
+    yt2_room_probe_neighbours(room);
 }
 
 /* Shared post-move tail (loc_012D4..loc_013D4). */
@@ -3775,6 +3781,7 @@ static void room_clock_tick(yt2_room *room)
         room_select_shades(room);
     }
     if (room->party->scene == YT2_ROOM_SCENE_WRAP) {
+        yt2_party_transport_reset(room->party);
         room->party->scene = 1u;
         room->party->day++;
         if (room->party->day == 31u) {
@@ -3942,7 +3949,7 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
         return YT2_STATUS_ERROR;
     }
     room_stamp_window(room);
-    room_probe_neighbours(room);
+    yt2_room_probe_neighbours(room);
     /* fn_0FF27: enable the clock gates with full countdowns. */
     room->gates = YT2_ROOM_GATE_CLOCK | YT2_ROOM_GATE_ROTATION;
     room->sky = YT2_ROOM_EMBARK_SKY;
@@ -3956,7 +3963,10 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
     room->cd_rotation = YT2_ROOM_ROTATION_RELOAD;
     room->speed_left = room->party->game_speed;
     room->shade_scene = room->party->scene;
-    yt2_room_update_skill_flags(room->party);
+    /* fn_0F2C0 (embark/continue) never calls fn_0ABEC: the skill
+       means and v_946F tier bits come from the save block on load.
+       The fresh-party embark leg recomputes in fn_0D36C instead
+       (tool_play's embark transition). */
     yt2_room_render(room, surface);
     if (present != NULL) {
         present(context);
@@ -4109,10 +4119,4 @@ void yt2_room_blit_icon_clamped(yt2_surface *dst, const uint8_t *pic,
             dstrow[col] = room_shade_pixel(px, shade);
         }
     }
-}
-
-int yt2_room_visited_at(const yt2_room *room, unsigned int x,
-                        unsigned int y)
-{
-    return room_visited(room, x, y);
 }

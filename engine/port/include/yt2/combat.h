@@ -235,6 +235,9 @@ typedef struct yt2_combat {
     /* Member page painted (fn_16044): the caller skips its trailing
        repaint (which would wipe the page). Cleared when taken. */
     int member_page;
+    unsigned int member_page_member; /* assigned index on the page */
+    int transport_info_open;         /* fn_19299 info modal live */
+    unsigned int transport_info_index; /* ride index while open */
     /* Stat sheet open (fn_09619) for assigned member 1..4, 0 when
        closed. The sheet owns input like the chest modal. */
     unsigned int sheet_open;
@@ -351,6 +354,9 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
    picks (an unassigned slot, B1's repoll) still return OK. */
 int yt2_combat_fkey(yt2_combat *combat, unsigned int number,
                     yt2_room_present_fn present, void *context);
+/* Cast paging keys (PgUp/PgDn/Home/End scancodes). */
+int yt2_combat_cast_page_key(yt2_combat *combat, unsigned int scancode,
+                             yt2_room_present_fn present, void *context);
 
 /* B1's fn_06382 entry on fresh formal contact (no queue yet): build
    the queue, run pending leading monster turns, and set the first

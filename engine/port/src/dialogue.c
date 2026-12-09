@@ -287,6 +287,9 @@ unsigned int yt2_dialogue_build_menu(const uint8_t *bytes, size_t size,
     return count;
 }
 
+static void dialogue_transport_buy_cost(unsigned int bits,
+                                        uint8_t cost_bcd[4]);
+
 int yt2_dialogue_open(const uint8_t *bytes, size_t size, yt2_party *party,
                       unsigned int npc, yt2_dialogue *dialogue)
 {
@@ -383,6 +386,10 @@ int yt2_dialogue_open(const uint8_t *bytes, size_t size, yt2_party *party,
         dialogue->recompute_pending =
             (keyword.type & 0x1000u) == 0u;
         if ((keyword.type & 0x1000u) != 0u) {
+            dialogue_transport_buy_cost(keyword.text_start,
+                                        dialogue->cost_bcd);
+            dialogue->transport_info_visible = 1;
+            dialogue->member_page_pending = 1;
         }
     }
     return YT2_STATUS_OK;
@@ -402,12 +409,185 @@ static void dialogue_skill_eligibility(yt2_dialogue *dialogue,
                                        const yt2_character *speaker);
 
 
+/* Transport table (DGROUP 77CCh): name 13 bytes, BCD cost at +18. */
+static const struct {
+    const char *name;
+    uint8_t cost[4];    /* +18h BCD (price/sell-back) */
+    uint8_t buy_cost[4]; /* +0Eh BCD (fn_19636 COST line) */
+    unsigned int uses;   /* +16h word */
+    unsigned int fly;    /* +18h word flags */
+    unsigned int bit;
+} dialogue_transports[4] = {
+    {"PEGASUS", {0x00u, 0x00u, 0x50u, 0x00u}, {0x00u, 0x01u, 0x00u, 0x00u},
+     1u, 0x8003u, 0x8000u},
+    {"GIANT EAGLE", {0x00u, 0x01u, 0x50u, 0x00u}, {0x00u, 0x03u, 0x00u, 0x00u},
+     2u, 0x4003u, 0x4000u},
+    {"FLYING RUG", {0x00u, 0x02u, 0x50u, 0x00u}, {0x00u, 0x05u, 0x00u, 0x00u},
+     4u, 0x2002u, 0x2000u},
+    {"MAGIC DRAGON", {0x00u, 0x03u, 0x50u, 0x00u}, {0x00u, 0x07u, 0x00u, 0x00u},
+     4u, 0x1001u, 0x1000u},
+};
+
+static const void *dialogue_transport_entry(unsigned int bits, int *index)
+{
+    /* fn_0C82A: first set bit from 0x8000 down picks the entry. */
+    for (int i = 0; i < 4; i++) {
+        if ((bits & dialogue_transports[i].bit) != 0u) {
+            *index = i;
+            return dialogue_transports + i;
+        }
+    }
+    return NULL;
+}
+
+const char *yt2_dialogue_transport_name(unsigned int bits)
+{
+    int index = 0;
+    const void *entry = dialogue_transport_entry(bits, &index);
+
+    return entry != NULL ? dialogue_transports[index].name : NULL;
+}
+
+int yt2_dialogue_transport_row(unsigned int icon_sel, unsigned int click_id,
+                               unsigned int *index_out)
+{
+    unsigned int wanted;
+    unsigned int seen = 0u;
+
+    if (index_out == NULL || click_id < 2u || click_id > 5u) {
+        return -1;
+    }
+    wanted = click_id - 1u;
+    for (unsigned int i = 0u; i < 4u; i++) {
+        if (((icon_sel >> (15u - i)) & 1u) == 0u) {
+            continue;
+        }
+        seen++;
+        if (seen == wanted) {
+            *index_out = i;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+int yt2_dialogue_transport_remaining(unsigned int index,
+                                     unsigned int counter,
+                                     unsigned int scene)
+{
+    unsigned int uses;
+    unsigned int fly;
+
+    if (index >= 4u) {
+        return -1;
+    }
+    uses = dialogue_transports[index].uses;
+    fly = dialogue_transports[index].fly;
+    if (uses <= counter) {
+        return -1;
+    }
+    if (scene < 0x1A4u || scene > 0x474u) {
+        if ((fly & 1u) == 0u) {
+            return -1;
+        }
+    } else if ((fly & 2u) == 0u) {
+        return -1;
+    }
+    return (int)(uses - counter);
+}
+
+const char *yt2_dialogue_transport_at(unsigned int index)
+{
+    return index < 4u ? dialogue_transports[index].name : NULL;
+}
 
 
+/* Transport grid pics (DGROUP E5B3h/E1D7h tables, fn_19299):
+   terrain pic at entry+10 (12-byte entries), object pic at
+   entry+8 (10-byte entries), group 9 (8x8, 576 pics). */
+static const uint16_t dialogue_grid_terrain_pic[62] = {
+    22u, 23u, 24u, 27u, 30u, 32u, 34u, 24u, 34u, 27u,
+    80u, 34u, 24u, 27u, 30u, 32u, 37u, 38u, 39u, 40u,
+    41u, 41u, 42u, 42u, 44u, 45u, 37u, 38u, 42u, 42u,
+    41u, 41u, 44u, 45u, 42u, 42u, 41u, 41u, 71u, 71u,
+    71u, 71u, 71u, 71u, 37u, 38u, 42u, 42u, 44u, 45u,
+    37u, 38u, 36u, 36u, 15u, 16u, 15u, 16u, 0u, 0u, 0u, 0u,
+};
 
+static const uint16_t dialogue_grid_object_pic[160] = {
+    0u, 49u, 64u, 64u, 64u, 64u, 65u, 65u, 65u, 65u,
+    66u, 66u, 57u, 58u, 59u, 60u, 61u, 81u, 82u, 83u,
+    84u, 33u, 33u, 25u, 26u, 34u, 43u, 28u, 29u, 43u,
+    31u, 35u, 43u, 85u, 52u, 55u, 46u, 47u, 48u, 50u,
+    51u, 53u, 54u, 56u, 62u, 63u, 63u, 67u, 68u, 69u,
+    70u, 86u, 86u, 86u, 86u, 87u, 86u, 86u, 87u, 86u,
+    86u, 86u, 88u, 84u, 82u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 22u,
+    0u, 0u, 78u, 0u, 0u, 106u, 0u, 0u, 0u, 22u,
+    0u, 22u, 19u, 0u, 0u, 32u, 0u, 22u, 59u, 0u,
+    0u, 80u, 42u, 22u, 0u, 0u, 0u, 32u, 0u, 0u,
+    0u, 0u, 2u, 41u, 0u, 0u, 0u, 0u, 11u, 45u,
+    0u, 0u, 0u, 5u, 2u, 41u, 0u, 0u, 0u, 2u,
+    13u, 42u, 0u, 0u, 0u, 0u, 8u, 71u, 0u, 0u,
+    0u, 8u, 5u, 38u, 0u, 0u, 0u, 9u, 4u, 37u,
+};
 
+unsigned int yt2_dialogue_grid_terrain_pic(unsigned int terrain)
+{
+    return terrain < 62u ? dialogue_grid_terrain_pic[terrain] : 0u;
+}
 
+unsigned int yt2_dialogue_grid_map_index(unsigned int x, unsigned int y)
+{
+    return (y / 24u) * 20u + (x / 40u);
+}
 
+/* sub_1973D gate: same map always draws; cross-map draws only when
+   the party map's mode byte (sub_1924B, v_509A) is 1 and the cell
+   map's mode byte is not 2. */
+int yt2_dialogue_grid_draws(unsigned int party_x, unsigned int party_y,
+                            unsigned int party_mode, unsigned int x,
+                            unsigned int y, unsigned int cell_mode)
+{
+    if (yt2_dialogue_grid_map_index(x, y) ==
+        yt2_dialogue_grid_map_index(party_x, party_y)) {
+        return 1;
+    }
+    return party_mode == 1u && cell_mode != 2u;
+}
+
+unsigned int yt2_dialogue_grid_object_pic(unsigned int object)
+{
+    return object < 160u ? dialogue_grid_object_pic[object] : 0u;
+}
+
+int yt2_dialogue_transport_cost(unsigned int bits, uint8_t cost_bcd[4])
+{
+    int index = 0;
+    const void *entry = dialogue_transport_entry(bits, &index);
+
+    if (entry == NULL || cost_bcd == NULL) {
+        return 0;
+    }
+    memcpy(cost_bcd, dialogue_transports[index].cost, 4u);
+    return 1;
+}
+
+/* fn_19636 copies the table +0x0E buy cost into the shared cost
+   word at the transport-info entry paint; the buy arm then charges
+   exactly that word (loc_0C6D1 vs [5126]). */
+static void dialogue_transport_buy_cost(unsigned int bits,
+                                        uint8_t cost_bcd[4])
+{
+    int index = 0;
+    const void *entry = dialogue_transport_entry(bits, &index);
+
+    if (entry == NULL || cost_bcd == NULL) {
+        return;
+    }
+    memcpy(cost_bcd, dialogue_transports[index].buy_cost, 4u);
+}
 
 static void dialogue_copy_max_cur(yt2_character *speaker);
 static unsigned int dialogue_pct(unsigned int value, unsigned int percent);
@@ -540,6 +720,109 @@ static int dialogue_skill_arm(const uint8_t *bytes, size_t size,
     return 1;
 }
 
+/* fn_0C64F transport arm (type_word 0x3000): buy (0x1000 branch),
+   price/sell-back/restore (plain branch). */
+static int dialogue_transport_arm(const uint8_t *bytes, size_t size,
+                                  yt2_party *party, yt2_dialogue *dialogue,
+                                  const yt2_dialogue_keyword *keyword,
+                                  int quest_live, yt2_character *speaker)
+{
+    if ((dialogue->type_word & 0x3000u) == 0u || speaker == NULL) {
+        return 0;
+    }
+    if ((dialogue->type_word & 0x1000u) != 0u) {
+        if ((keyword->type & 0x0004u) != 0u) {
+            dialogue->type_word &= (uint16_t)~0x0001u;
+            yt2_dialogue_apply(party, dialogue, keyword, quest_live);
+            yt2_dialogue_build_menu(bytes, size, party, dialogue);
+            dialogue_arm_state(dialogue, keyword);
+            return 1;
+        }
+        if ((keyword->type & 0x0002u) != 0u) {
+            unsigned int bits = keyword->text_start;
+            uint32_t gold = dialogue_bcd_to_u32(party->gold);
+            uint32_t cost = dialogue_bcd_to_u32(dialogue->cost_bcd);
+
+            if ((speaker->icon_sel & bits) != 0u) {
+                dialogue->transport_error = 1;
+                dialogue->transport_info_visible = 1;
+                dialogue_arm_state(dialogue, keyword);
+                return 1;
+            }
+            if (gold < cost) {
+                dialogue->price_error = 1;
+                dialogue->transport_info_visible = 1;
+                dialogue_arm_state(dialogue, keyword);
+                return 1;
+            }
+            dialogue_u32_to_bcd(gold - cost, party->gold);
+            speaker->icon_sel |= (uint16_t)bits;
+            if ((bits & 0x8000u) != 0u) {
+                speaker->transport[0] = 0u;
+            } else if ((bits & 0x4000u) != 0u) {
+                speaker->transport[1] = 0u;
+            } else if ((bits & 0x2000u) != 0u) {
+                speaker->transport[2] = 0u;
+            } else if ((bits & 0x1000u) != 0u) {
+                speaker->transport[3] = 0u;
+            }
+            dialogue->transport_bought = 1;
+            dialogue_arm_state(dialogue, keyword);
+            return 1;
+        }
+        dialogue_arm_state(dialogue, keyword);
+        return 1;
+    }
+    if ((keyword->flags & 0x0008u) != 0u) {
+        /* loc_0C7F5 price display (sets the cost for buy/sell). */
+        yt2_dialogue_apply(party, dialogue, keyword, quest_live);
+        dialogue->price_type = keyword->text_start;
+        if (!yt2_dialogue_transport_cost(keyword->text_start,
+                                         dialogue->cost_bcd)) {
+            memset(dialogue->cost_bcd, 0, sizeof(dialogue->cost_bcd));
+        }
+        dialogue->transport_price_visible = 1;
+        yt2_dialogue_build_menu(bytes, size, party, dialogue);
+        dialogue_arm_state(dialogue, keyword);
+        return 1;
+    }
+    if ((keyword->type & 0x0001u) != 0u) {
+        dialogue->type_word &= (uint16_t)~0x2001u;
+        yt2_dialogue_apply(party, dialogue, keyword, quest_live);
+        yt2_dialogue_build_menu(bytes, size, party, dialogue);
+        dialogue_arm_state(dialogue, keyword);
+        return 1;
+    }
+    if ((keyword->type & 0x0004u) != 0u ||
+        (keyword->type & 0x0002u) != 0u) {
+        yt2_dialogue_keyword saved;
+        unsigned int index = dialogue->saved_current;
+
+        if ((keyword->type & 0x0002u) != 0u) {
+            /* Sell back (loc_0C89F): clear the bits, refund the
+               cost, PlaySFX 7. */
+            speaker->icon_sel &= (uint16_t)~dialogue->price_type;
+            dialogue_u32_to_bcd(dialogue_bcd_to_u32(party->gold) +
+                                    dialogue_bcd_to_u32(dialogue->cost_bcd),
+                                party->gold);
+            dialogue->arm_sfx = 7u;
+        }
+        /* loc_0C7CD: recompute flags, restore the arm-entry record. */
+        yt2_dialogue_recompute_flags(bytes, size, dialogue, speaker);
+        if (index == 0u || index > dialogue->keyword_count ||
+            yt2_dialogue_keyword_at(bytes, size, dialogue, index, &saved) !=
+                YT2_STATUS_OK) {
+            dialogue_arm_state(dialogue, keyword);
+            return 1;
+        }
+        dialogue->current = index;
+        yt2_dialogue_build_menu(bytes, size, party, dialogue);
+        dialogue_arm_state(dialogue, &saved);
+        return 1;
+    }
+    dialogue_arm_state(dialogue, keyword);
+    return 1;
+}
 
 
 /* Train spell-grant table (DGROUP D28Dh, read blind by fn_0C1E9 at
@@ -1539,6 +1822,318 @@ unsigned int yt2_dialogue_spell_list(const uint8_t *bytes, size_t size,
     return count;
 }
 
+
+/* Transfer destination table (DGROUP D46Dh, 16-byte records). */
+static const struct { uint16_t x, y, facing, sfx, music, unk0c, flags; } dialogue_transfers[] = {
+    {659u, 46u, 32768u, 0u, 0u, 0u, 32768u},
+    {678u, 30u, 32768u, 0u, 0u, 0u, 40960u},
+    {401u, 35u, 4096u, 0u, 0u, 0u, 32768u},
+    {580u, 25u, 16384u, 0u, 12u, 19u, 0u},
+    {420u, 46u, 32768u, 0u, 0u, 0u, 32768u},
+    {164u, 68u, 4096u, 0u, 0u, 0u, 32768u},
+    {171u, 51u, 16384u, 0u, 0u, 0u, 32768u},
+    {195u, 68u, 8192u, 0u, 0u, 0u, 32768u},
+    {241u, 68u, 32768u, 0u, 12u, 19u, 8192u},
+    {318u, 35u, 8192u, 0u, 0u, 0u, 12288u},
+    {161u, 25u, 4096u, 0u, 12u, 19u, 0u},
+    {192u, 46u, 32768u, 0u, 12u, 19u, 0u},
+    {191u, 62u, 32768u, 0u, 0u, 0u, 32768u},
+    {396u, 59u, 8192u, 0u, 0u, 0u, 40960u},
+    {420u, 51u, 16384u, 0u, 0u, 0u, 32768u},
+    {368u, 54u, 4096u, 0u, 0u, 0u, 32768u},
+    {106u, 56u, 8192u, 0u, 12u, 19u, 8192u},
+    {67u, 107u, 32768u, 0u, 12u, 19u, 0u},
+    {518u, 59u, 8192u, 0u, 12u, 19u, 8192u},
+    {564u, 51u, 4096u, 0u, 0u, 0u, 32768u},
+    {75u, 91u, 32768u, 0u, 12u, 19u, 0u},
+    {214u, 68u, 8192u, 0u, 0u, 0u, 32768u},
+    {215u, 57u, 16384u, 0u, 0u, 0u, 32768u},
+    {299u, 94u, 32768u, 0u, 12u, 19u, 0u},
+    {223u, 67u, 8192u, 0u, 0u, 0u, 32768u},
+    {231u, 51u, 4096u, 0u, 0u, 0u, 32768u},
+    {107u, 87u, 8192u, 0u, 12u, 19u, 0u},
+    {260u, 75u, 16384u, 0u, 0u, 0u, 32768u},
+    {108u, 58u, 16384u, 0u, 12u, 19u, 8192u},
+    {263u, 75u, 4096u, 10u, 0u, 0u, 32768u},
+    {88u, 103u, 4096u, 0u, 12u, 19u, 0u},
+    {235u, 25u, 8192u, 0u, 0u, 0u, 32768u},
+    {244u, 25u, 4096u, 0u, 0u, 0u, 32768u},
+    {244u, 46u, 4096u, 0u, 0u, 0u, 32768u},
+    {175u, 56u, 32768u, 0u, 0u, 0u, 32768u},
+    {174u, 68u, 8192u, 0u, 0u, 0u, 32768u},
+    {260u, 35u, 16384u, 0u, 0u, 0u, 32768u},
+    {183u, 67u, 4096u, 0u, 0u, 0u, 32768u},
+    {191u, 51u, 16384u, 0u, 0u, 0u, 32768u},
+    {275u, 46u, 8192u, 0u, 0u, 0u, 32768u},
+    {198u, 25u, 8192u, 0u, 12u, 19u, 0u},
+    {99u, 108u, 16384u, 0u, 12u, 19u, 0u},
+    {204u, 25u, 16384u, 0u, 0u, 0u, 32768u},
+    {204u, 46u, 32768u, 0u, 0u, 0u, 32768u},
+    {307u, 113u, 32768u, 10u, 0u, 0u, 4096u},
+    {295u, 53u, 16384u, 0u, 0u, 0u, 32768u},
+    {220u, 35u, 32768u, 0u, 0u, 0u, 32768u},
+    {191u, 116u, 32768u, 0u, 12u, 19u, 0u},
+    {299u, 83u, 16384u, 10u, 12u, 19u, 8192u},
+    {235u, 45u, 32768u, 0u, 0u, 0u, 32768u},
+    {324u, 29u, 32768u, 0u, 0u, 0u, 4096u},
+    {324u, 42u, 16384u, 0u, 0u, 0u, 4096u},
+    {325u, 93u, 4096u, 0u, 0u, 0u, 32768u},
+    {300u, 105u, 16384u, 10u, 0u, 0u, 4096u},
+    {335u, 36u, 4096u, 0u, 0u, 0u, 4096u},
+    {255u, 51u, 16384u, 0u, 12u, 19u, 0u},
+    {339u, 65u, 32768u, 0u, 0u, 0u, 32768u},
+    {180u, 87u, 16384u, 0u, 12u, 19u, 0u},
+    {321u, 108u, 16384u, 10u, 0u, 0u, 4096u},
+    {355u, 29u, 32768u, 0u, 0u, 0u, 4096u},
+    {355u, 42u, 16384u, 0u, 0u, 0u, 4096u},
+    {103u, 42u, 4096u, 0u, 12u, 19u, 0u},
+    {336u, 27u, 8192u, 10u, 0u, 0u, 4096u},
+    {281u, 28u, 32768u, 0u, 0u, 0u, 4096u},
+    {364u, 37u, 16384u, 0u, 0u, 0u, 4096u},
+    {281u, 43u, 16384u, 0u, 0u, 0u, 4096u},
+    {354u, 52u, 16384u, 10u, 0u, 0u, 40960u},
+    {283u, 92u, 8192u, 0u, 12u, 19u, 0u},
+    {368u, 34u, 32768u, 0u, 0u, 0u, 4096u},
+    {336u, 44u, 8192u, 10u, 0u, 0u, 4096u},
+    {294u, 36u, 8192u, 0u, 0u, 0u, 4096u},
+    {324u, 33u, 4096u, 10u, 0u, 0u, 12288u},
+    {328u, 38u, 8192u, 10u, 0u, 0u, 12288u},
+    {299u, 68u, 32768u, 0u, 0u, 0u, 32768u},
+    {355u, 33u, 8192u, 10u, 0u, 0u, 12288u},
+    {355u, 37u, 16384u, 10u, 0u, 0u, 12288u},
+    {382u, 35u, 8192u, 0u, 0u, 0u, 4096u},
+    {343u, 44u, 4096u, 10u, 0u, 0u, 4096u},
+    {391u, 34u, 32768u, 0u, 0u, 0u, 4096u},
+    {325u, 67u, 4096u, 10u, 0u, 0u, 40960u},
+    {318u, 28u, 32768u, 0u, 0u, 0u, 4096u},
+    {343u, 44u, 4096u, 10u, 0u, 0u, 4096u},
+    {318u, 43u, 16384u, 0u, 0u, 0u, 4096u},
+    {343u, 27u, 4096u, 10u, 0u, 0u, 4096u},
+    {324u, 37u, 16384u, 0u, 0u, 0u, 4096u},
+    {140u, 81u, 16384u, 0u, 12u, 19u, 0u},
+    {328u, 34u, 32768u, 0u, 0u, 0u, 4096u},
+    {717u, 93u, 32768u, 0u, 12u, 19u, 0u},
+    {419u, 91u, 8192u, 0u, 0u, 0u, 32768u},
+    {421u, 91u, 4096u, 0u, 0u, 0u, 32768u},
+    {702u, 106u, 16384u, 0u, 0u, 0u, 0u},
+    {725u, 98u, 16384u, 0u, 12u, 19u, 0u},
+    {351u, 34u, 32768u, 0u, 0u, 0u, 4096u},
+    {355u, 37u, 16384u, 0u, 0u, 0u, 4096u},
+    {581u, 34u, 4096u, 10u, 12u, 19u, 0u},
+    {111u, 108u, 8192u, 0u, 12u, 19u, 0u},
+    {61u, 31u, 8192u, 0u, 12u, 19u, 0u},
+    {445u, 67u, 32768u, 0u, 0u, 0u, 32768u},
+    {378u, 92u, 8192u, 0u, 0u, 0u, 32768u},
+    {65u, 37u, 16384u, 0u, 12u, 19u, 0u},
+    {114u, 115u, 8192u, 0u, 12u, 19u, 0u},
+    {382u, 92u, 4096u, 0u, 0u, 0u, 32768u},
+    {475u, 27u, 16384u, 0u, 0u, 0u, 32768u},
+    {404u, 68u, 32768u, 0u, 0u, 0u, 32768u},
+    {489u, 92u, 32768u, 0u, 0u, 0u, 32768u},
+    {492u, 28u, 8192u, 0u, 0u, 0u, 32768u},
+    {753u, 111u, 16384u, 0u, 12u, 19u, 0u},
+    {437u, 25u, 16384u, 0u, 0u, 0u, 32768u},
+    {524u, 64u, 4096u, 0u, 0u, 0u, 32768u},
+    {492u, 85u, 16384u, 10u, 12u, 19u, 0u},
+    {489u, 87u, 16384u, 10u, 0u, 0u, 32768u},
+    {509u, 88u, 8192u, 10u, 0u, 0u, 32768u},
+    {505u, 82u, 8192u, 10u, 0u, 0u, 32768u},
+    {528u, 29u, 4096u, 0u, 0u, 0u, 32768u},
+    {487u, 86u, 8192u, 10u, 0u, 0u, 0u},
+    {753u, 111u, 16384u, 0u, 12u, 19u, 0u},
+    {452u, 28u, 8192u, 0u, 0u, 0u, 32768u},
+    {507u, 75u, 16384u, 10u, 0u, 0u, 32768u},
+    {492u, 91u, 16384u, 0u, 0u, 0u, 32768u},
+    {505u, 82u, 8192u, 10u, 0u, 0u, 32768u},
+    {505u, 87u, 16384u, 10u, 0u, 0u, 32768u},
+    {489u, 92u, 32768u, 10u, 0u, 0u, 32768u},
+    {487u, 82u, 32768u, 10u, 0u, 0u, 32768u},
+    {545u, 40u, 16384u, 10u, 0u, 0u, 32768u},
+    {59u, 79u, 16384u, 10u, 12u, 19u, 0u},
+    {745u, 103u, 32768u, 0u, 0u, 0u, 0u},
+    {491u, 89u, 8192u, 10u, 0u, 0u, 32768u},
+    {166u, 114u, 4096u, 0u, 12u, 19u, 0u},
+    {723u, 94u, 8192u, 0u, 12u, 19u, 0u},
+    {481u, 64u, 4096u, 0u, 12u, 19u, 0u},
+    {723u, 79u, 8192u, 0u, 12u, 19u, 0u},
+    {512u, 40u, 16384u, 10u, 0u, 0u, 32768u},
+    {738u, 88u, 8192u, 0u, 12u, 19u, 0u},
+    {540u, 87u, 32768u, 10u, 12u, 19u, 0u},
+    {512u, 40u, 16384u, 0u, 0u, 0u, 32768u},
+    {515u, 75u, 16384u, 0u, 0u, 0u, 32768u},
+    {752u, 78u, 4096u, 0u, 12u, 19u, 0u},
+    {604u, 34u, 4096u, 0u, 0u, 0u, 4096u},
+    {168u, 99u, 8192u, 0u, 12u, 19u, 0u},
+    {604u, 75u, 4096u, 10u, 0u, 0u, 4096u},
+    {63u, 81u, 32768u, 0u, 12u, 19u, 0u},
+    {365u, 100u, 4096u, 10u, 12u, 19u, 8192u},
+    {620u, 60u, 16384u, 0u, 0u, 0u, 32768u},
+    {635u, 34u, 8192u, 0u, 0u, 0u, 4096u},
+    {635u, 42u, 32768u, 0u, 0u, 0u, 4096u},
+    {561u, 34u, 4096u, 0u, 12u, 19u, 0u},
+    {260u, 108u, 8192u, 10u, 0u, 0u, 4096u},
+    {580u, 59u, 32768u, 0u, 0u, 0u, 32768u},
+    {598u, 34u, 8192u, 0u, 12u, 19u, 0u},
+    {106u, 56u, 4096u, 10u, 12u, 19u, 0u},
+    {41u, 118u, 16384u, 10u, 12u, 19u, 0u},
+    {598u, 46u, 32768u, 0u, 12u, 19u, 0u},
+    {48u, 85u, 16384u, 0u, 12u, 19u, 0u},
+    {715u, 27u, 8192u, 0u, 0u, 0u, 32768u},
+    {71u, 118u, 16384u, 10u, 12u, 19u, 0u},
+    {51u, 77u, 16384u, 0u, 12u, 19u, 0u},
+    {726u, 43u, 4096u, 0u, 0u, 0u, 32768u},
+    {676u, 27u, 32768u, 0u, 0u, 0u, 32768u},
+    {370u, 75u, 16384u, 0u, 0u, 0u, 32768u},
+    {524u, 75u, 16384u, 0u, 0u, 0u, 32768u},
+    {524u, 92u, 4096u, 0u, 0u, 0u, 32768u},
+    {755u, 38u, 32768u, 10u, 0u, 0u, 32768u},
+    {390u, 92u, 32768u, 0u, 0u, 0u, 32768u},
+    {684u, 44u, 4096u, 0u, 0u, 0u, 32768u},
+    {725u, 33u, 16384u, 10u, 0u, 0u, 32768u},
+    {594u, 90u, 8192u, 10u, 0u, 0u, 4096u},
+    {515u, 75u, 16384u, 0u, 0u, 0u, 32768u},
+    {489u, 92u, 32768u, 0u, 0u, 0u, 32768u},
+    {740u, 33u, 16384u, 10u, 0u, 0u, 32768u},
+    {419u, 114u, 32768u, 10u, 0u, 0u, 12288u},
+    {164u, 40u, 4096u, 10u, 0u, 0u, 0u},
+    {460u, 107u, 4096u, 10u, 0u, 0u, 8192u},
+    {598u, 30u, 8192u, 10u, 12u, 19u, 0u},
+    {516u, 98u, 8192u, 10u, 0u, 0u, 12288u},
+    {278u, 51u, 8192u, 10u, 12u, 19u, 0u},
+    {524u, 98u, 4096u, 10u, 12u, 19u, 8192u},
+    {499u, 112u, 32768u, 10u, 0u, 0u, 4096u},
+    {491u, 106u, 4096u, 10u, 0u, 0u, 4096u},
+    {419u, 114u, 32768u, 10u, 0u, 0u, 4096u},
+    {460u, 107u, 32768u, 10u, 0u, 0u, 0u},
+    {516u, 98u, 8192u, 10u, 0u, 0u, 4096u},
+    {499u, 114u, 16384u, 10u, 0u, 0u, 4096u},
+    {503u, 109u, 4096u, 10u, 0u, 0u, 4096u},
+    {516u, 107u, 8192u, 10u, 0u, 0u, 4096u},
+    {481u, 49u, 4096u, 10u, 12u, 19u, 0u},
+    {561u, 38u, 4096u, 0u, 12u, 19u, 0u},
+    {61u, 83u, 8192u, 0u, 12u, 19u, 0u},
+};
+
+int yt2_dialogue_transfer(unsigned int id, yt2_transfer *out)
+{
+    if (out == NULL || id == 0u ||
+        id > sizeof(dialogue_transfers) / sizeof(dialogue_transfers[0])) {
+        return YT2_STATUS_ERROR;
+    }
+    out->x = dialogue_transfers[id - 1u].x;
+    out->y = dialogue_transfers[id - 1u].y;
+    out->facing = dialogue_transfers[id - 1u].facing;
+    out->sfx = dialogue_transfers[id - 1u].sfx;
+    out->music = dialogue_transfers[id - 1u].music;
+    out->unk0c = dialogue_transfers[id - 1u].unk0c;
+    out->flags = dialogue_transfers[id - 1u].flags;
+    return YT2_STATUS_OK;
+}
+
+static const struct { unsigned int id; unsigned int bank_word; uint16_t mask; unsigned int dialog; int message_only; const char *answer; } dialogue_passwords[] = {
+    {2u, 7u, 2u, 36u, 0, "ALEXANDER   "},
+    {9u, 10u, 2u, 37u, 0, "DOMAIN      "},
+    {10u, 0u, 16384u, 28u, 0, "OPPOSITION  "},
+    {14u, 1u, 8192u, 26u, 0, "HORSEMAN    "},
+    {17u, 0u, 32768u, 27u, 0, "ANATOLAY    "},
+    {19u, 11u, 8192u, 38u, 0, "IMPRISONED  "},
+    {29u, 0u, 32768u, 27u, 0, "ANATOLAY    "},
+    {49u, 0u, 32u, 30u, 0, "WHITE POTION"},
+    {67u, 0u, 128u, 26u, 0, "TREES       "},
+    {72u, 0u, 8192u, 26u, 0, "NORTH       "},
+    {73u, 0u, 2048u, 26u, 0, "EAST        "},
+    {75u, 0u, 4096u, 26u, 0, "SOUTH       "},
+    {76u, 0u, 1024u, 26u, 0, "WEST        "},
+    {80u, 0u, 64u, 26u, 0, "MYSELF      "},
+    {125u, 0u, 512u, 29u, 0, "392-7323    "},
+    {142u, 0u, 256u, 26u, 0, "SAFARI      "},
+    {170u, 3u, 4096u, 0u, 1, "            "},
+    {172u, 7u, 8u, 0u, 1, "            "},
+    {174u, 10u, 4096u, 0u, 1, "            "},
+    {176u, 10u, 8u, 0u, 1, "            "},
+};
+
+int yt2_dialogue_transfer_password(unsigned int id, unsigned int *bank_word,
+                                   uint16_t *mask, unsigned int *dialog,
+                                   int *message_only, const char **answer)
+{
+    for (unsigned int i = 0u;
+         i < sizeof(dialogue_passwords) / sizeof(dialogue_passwords[0]); i++) {
+        if (dialogue_passwords[i].id == id) {
+            *bank_word = dialogue_passwords[i].bank_word;
+            *mask = dialogue_passwords[i].mask;
+            *dialog = dialogue_passwords[i].dialog;
+            *message_only = dialogue_passwords[i].message_only;
+            *answer = dialogue_passwords[i].answer;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int yt2_dialogue_password_prompt(unsigned int dialog, char lines[2][24])
+{
+    static const struct {
+        unsigned int dialog;
+        const char *line1;
+        const char *line2;
+    } prompts[] = {
+        {26u, "WHAT IS THE", "PASSWORD?"},
+        {27u, "PORT HOPE", "PASSWORD?"},
+        {28u, "THIEF'S DEN", "PASSWORD?"},
+        {29u, "REGISTRATION", "PASSWORD?"},
+        {30u, "ANCIENT RUIN", "PASSWORD?"},
+        {36u, "TORCHLIGHT", "PASSWORD?"},
+        {37u, "NUMAGIK", "PASSWORD?"},
+        {38u, "STONY PEAK", "PASSWORD?"},
+    };
+
+    if (lines == NULL) {
+        return 0;
+    }
+    for (unsigned int i = 0u; i < sizeof(prompts) / sizeof(prompts[0]); i++) {
+        if (prompts[i].dialog == dialog) {
+            memset(lines[0], 0, 24u);
+            memset(lines[1], 0, 24u);
+            memcpy(lines[0], prompts[i].line1, strlen(prompts[i].line1));
+            memcpy(lines[1], prompts[i].line2, strlen(prompts[i].line2));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char *const dialogue_stair_cards[][20] = {
+    {"          - D E S I G N E R S -", " ", "             RODNEY R. SMITH", "                 PROGRAMS", " ", "                TIM SMITH", "            ART, MUSIC & SOUND", " ", "               ROD SMITH II", "          DATA & CREATIVE INPUT", " ", " ", " ", "             SPECIAL THANKS TO", "               HELIO ROSENTAL", "               D CHRIS YOUNG"},
+    {"             - V O I C E S - ", " ", " ", " ", "             EUGENE GONZALEZ", " ", " ", "                TIM SMITH", " ", " ", "              DANNY DELOACH"},
+    {"          - P O R T R A I T S -", " ", " ", "       ROD SMITH II   KIM SCHAFFNER", " ", "          TIM SMITH   SANDRA GUY", " ", "   KRISTI QUICKSALL   JUDY JENNINGS", " ", " ALEXANDRA YESELSON   JOHN SHUTE", " ", "         GREG RUFUS   DON TITTLE", " ", "         LYN HARRIS   MARSHA CLARK", " ", "  PATRICIA FRANKLIN   BRUCE DAVIS"},
+    {" ", " ", "        VICKIE PACE   SHARI WHARTON", " ", "    MARK T. JOHNSON   LANDIS TAYLOR", " ", "          LIZ RILEY   RODNEY R. SMITH", " ", "      ROGER BLEVINS   PAUL SMITH", " ", "     DONNA KARPENKO   NEIL FETT", " ", "      SHARON LEHMAN   T.J. FETT", " ", "          PAT THOMA   SHELLEY SMITH", " ", "     KRISTINE SMITH   JUANITA SMITH"},
+    {" ", " ", "       NADINE SMITH   BRYAN HURLEY", " ", "        RALPH SMITH   BRANDON HURLEY", " ", "       JUDY VANOVER   DEBBIE HURLEY", " ", "       DIANE ELPERS   MIKE HURLEY", " ", "       KATHEY SMITH   HUNTER NOLEN", " ", "        DICK ELPERS   LAWRENCE SAYLOR", " ", "       DEREK ELPERS   DANNY DELOACH", " ", "       CHUCK MABREY   STANLEY HOLT"},
+    {" ", " ", " ", " ", " ", "               STEVE SMITH", " ", " ", "             EUGENE GONZALEZ", " ", " ", "              CRAIG SHIRLEY", " ", " ", " ", " ", " "},
+    {"              - A C T O R S -", " ", " ", " ", "          TIM SMITH   CHUCK MABREY ", " ", "        MIKE HURLEY   LAWRENCE SAYLOR", " ", "       ROD SMITH II   DANNY DELOACH", " ", "       HUNTER NOLEN   EUGENE GONZALEZ", " "},
+};
+int yt2_dialogue_stair_card(unsigned int index, const char *const **lines,
+                            unsigned int *count)
+{
+    unsigned int n = 0u;
+
+    if (lines == NULL || count == NULL || index > 6u) {
+        return 0;
+    }
+    while (dialogue_stair_cards[index][n] != NULL) {
+        n++;
+        if (n >= 16u) {
+            break;
+        }
+    }
+    if (n == 0u) {
+        return 0;
+    }
+    *lines = dialogue_stair_cards[index];
+    *count = n;
+    return 1;
+}
+
 void yt2_dialogue_challenge_dismiss(const uint8_t *bytes, size_t size,
                                     yt2_party *party, yt2_dialogue *dialogue,
                                     yt2_character *speaker, int quest_live)
@@ -1744,6 +2339,14 @@ int yt2_dialogue_dispatch_record(const uint8_t *bytes, size_t size,
                            quest_live, speaker)) {
         return YT2_STATUS_OK;
     }
+    dialogue->transport_price_visible = 0;
+    dialogue->transport_error = 0;
+    dialogue->transport_info_visible = 0;
+    dialogue->member_page_pending = 0;
+    if (dialogue_transport_arm(bytes, size, party, dialogue, &keyword,
+                               quest_live, speaker)) {
+        return YT2_STATUS_OK;
+    }
     if (dialogue_skill_arm(bytes, size, party, dialogue, &keyword,
                            quest_live, speaker)) {
         return YT2_STATUS_OK;
@@ -1767,7 +2370,12 @@ int yt2_dialogue_dispatch_record(const uint8_t *bytes, size_t size,
             dialogue->recompute_pending =
                 (keyword.type & 0x1000u) == 0u;
             if ((keyword.type & 0x1000u) != 0u) {
-                /* loc_0CBDB: fn_1620A page + fn_19636 info paint. */
+                /* loc_0CBDB: fn_1620A page + fn_19636 info paint
+                   (the paint copies the buy cost into cost_bcd). */
+                dialogue_transport_buy_cost(keyword.text_start,
+                                            dialogue->cost_bcd);
+                dialogue->transport_info_visible = 1;
+                dialogue->member_page_pending = 1;
             }
             dialogue->state =
                 (keyword.flags & 0x01u) != 0u ? YT2_DIALOGUE_WAIT_CLOSE
@@ -2145,7 +2753,30 @@ void yt2_dialogue_paint(const uint8_t *bytes, size_t size,
         yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y + 48,
                       "POINTS...", DIALOGUE_TEXT_COLOR);
     }
- else if (dialogue->price_visible) {
+    if (dialogue->transport_price_visible) {
+        char number[16];
+        const char *name =
+            yt2_dialogue_transport_name(dialogue->price_type);
+
+        yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y,
+                      "I WILL BUY YOUR", DIALOGUE_TEXT_COLOR);
+        if (name != NULL) {
+            yt2_text_draw(surface, 118, DIALOGUE_TEXT_Y, name,
+                          DIALOGUE_TEXT_COLOR);
+        }
+        yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y + 6, "FOR",
+                      DIALOGUE_TEXT_COLOR);
+        yt2_item_format_commas(number, sizeof(number),
+                               dialogue_bcd_to_u32(dialogue->cost_bcd));
+        yt2_text_draw(surface, 46, DIALOGUE_TEXT_Y + 6, number, 0x0Fu);
+        yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y + 18,
+                      "DO YOU WANT TO SELL IT NOW?",
+                      DIALOGUE_TEXT_COLOR);
+        yt2_text_draw(surface, 22, 115, "GOLD COINS:", DIALOGUE_TEXT_COLOR);
+        yt2_item_format_commas(number, sizeof(number),
+                               dialogue_bcd_to_u32(party->gold));
+        yt2_text_draw(surface, 94, 115, number, 0x8Au);
+    } else if (dialogue->price_visible) {
         /* sub_0BA35 price lines at the text position. */
         char price[48];
         char number[16];
@@ -2164,6 +2795,73 @@ void yt2_dialogue_paint(const uint8_t *bytes, size_t size,
         yt2_item_format_commas(number, sizeof(number), gold);
         yt2_text_draw(surface, 94, 115, number, 0x8Au);
     }
+    if (dialogue->transport_info_visible) {
+        int index = 0;
+        const char *name = NULL;
+        char number[16];
+
+        if (yt2_dialogue_transport_name(keyword.text_start) != NULL) {
+            int at = 0;
+            unsigned int bits = keyword.text_start;
+
+            while (at < 4 && (bits & dialogue_transports[at].bit) == 0u) {
+                at++;
+            }
+            if (at < 4) {
+                index = at;
+                name = dialogue_transports[at].name;
+            }
+        }
+        yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y, "NAME:",
+                      DIALOGUE_TEXT_COLOR);
+        if (name != NULL) {
+            yt2_text_draw(surface, 64, DIALOGUE_TEXT_Y, name, 0x0Fu);
+            yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y + 6,
+                          "COST:", DIALOGUE_TEXT_COLOR);
+            yt2_item_format_commas(
+                number, sizeof(number),
+                dialogue_bcd_to_u32(dialogue_transports[index].buy_cost));
+            yt2_text_draw(surface, 64, DIALOGUE_TEXT_Y + 6, number, 0x8Au);
+            if ((dialogue_transports[index].fly & 1u) != 0u) {
+                yt2_text_draw(surface, DIALOGUE_TEXT_X,
+                              DIALOGUE_TEXT_Y + 18,
+                              "CAN FLY ANYTIME DAY OR NIGHT", 0x0Fu);
+            } else {
+                yt2_text_draw(surface, DIALOGUE_TEXT_X,
+                              DIALOGUE_TEXT_Y + 18,
+                              "CAN ONLY FLY BETWEEN", 0x0Fu);
+                yt2_text_draw(
+                    surface, 148, DIALOGUE_TEXT_Y + 18,
+                    (dialogue_transports[index].fly & 2u) != 0u
+                        ? "12AM AND 6PM"
+                        : "6PM AND 12AM",
+                    0x0Fu);
+            }
+            if (dialogue_transports[index].uses == 1u) {
+                yt2_text_draw(surface, DIALOGUE_TEXT_X,
+                              DIALOGUE_TEXT_Y + 24,
+                              "MAY BE USED ONCE PER DAY", 0x0Fu);
+            } else {
+                char line[40];
+
+                snprintf(line, sizeof(line), "MAY BE USED %u TIMES PER DAY",
+                         dialogue_transports[index].uses);
+                yt2_text_draw(surface, DIALOGUE_TEXT_X,
+                              DIALOGUE_TEXT_Y + 24, line, 0x0Fu);
+            }
+        }
+        yt2_text_draw(surface, 22, 115, "GOLD COINS:", DIALOGUE_TEXT_COLOR);
+        yt2_item_format_commas(number, sizeof(number),
+                               dialogue_bcd_to_u32(party->gold));
+        yt2_text_draw(surface, 94, 115, number, 0x8Au);
+    }
+    if (dialogue->pay_error_text[0] != '\0') {
+        /* sub_0C8CF failure: the error line replaces the record
+           text block (fn_0CBFD paint at the text origin); the
+           keyword menu still paints below. */
+        yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y,
+                      dialogue->pay_error_text, DIALOGUE_TEXT_COLOR);
+    }
     /* Text block (sub_0BB5C/fn_19010): pre-wrapped lines through
        the speaker tier.  fn_19010 pages faces per WORD (sub_1912E
        draws one word per call): the first `zeros` words of each
@@ -2175,11 +2873,16 @@ void yt2_dialogue_paint(const uint8_t *bytes, size_t size,
 
         yt2_dialogue_tier(party, dialogue, &tier_bank, &tier_zeros);
         for (unsigned int line = 0u;
-             line < keyword.text_count && !dialogue->price_visible &&
-                     !dialogue->train_receipt_visible &&
+             line < keyword.text_count &&
+                 dialogue->pay_error_text[0] == '\0' &&
+                 !dialogue->suppress_text &&
+                 !dialogue->price_visible &&
+                 !dialogue->transport_price_visible &&
+                 !dialogue->train_receipt_visible &&
                  !dialogue->train_cap_visible &&
                  !dialogue->challenge_price_visible &&
-                 dialogue->challenge_result == 0; line++) {
+                 dialogue->challenge_result == 0 &&
+                 !dialogue->transport_info_visible; line++) {
             char text[1][35];
             int x = DIALOGUE_TEXT_X;
             int y = DIALOGUE_TEXT_Y +
@@ -2231,6 +2934,31 @@ void yt2_dialogue_paint(const uint8_t *bytes, size_t size,
     if (dialogue->receipt_visible) {
         yt2_text_draw(surface, 240, 96, dialogue->receipt_title, 0xAAu);
         yt2_text_draw(surface, 240, 102, dialogue->receipt_line, 0x0Fu);
+    }
+    if (dialogue->train_info_visible && party != NULL &&
+        party->assigned[0] != 0u &&
+        party->assigned[0] <= YT2_ROSTER_SLOTS) {
+        /* fn_16171 side-panel training info (fn_0B8A3). */
+        const yt2_character *speaker =
+            &party->roster[party->assigned[0] - 1u];
+        char number[16];
+
+        yt2_text_draw(surface, 241, 87, speaker->name, 0x8Au);
+        yt2_text_draw(surface, 241, 96, "TRAINING:", 0xAAu);
+        yt2_text_draw(surface, 241, 102, "CURRENTLY", 0x8Au);
+        yt2_text_draw(surface, 241, 108, "LEVEL", 0x8Au);
+        yt2_item_format_commas(number, sizeof(number), speaker->level);
+        yt2_text_draw(surface, 283, 108, number, 0x8Au);
+        if (speaker->ready != 0u) {
+            yt2_text_draw(surface, 241, 114, "READY FOR", 0x0Fu);
+            yt2_text_draw(surface, 241, 120, "LEVEL", 0x0Fu);
+            yt2_item_format_commas(number, sizeof(number), speaker->ready);
+            yt2_text_draw(surface, 283, 120, number, 0x0Fu);
+        }
+    }
+    if (dialogue->transport_error) {
+        yt2_text_draw(surface, 22, 103,
+                      "YOU ALREADY HAVE ONE OF THOSE!", 0x7Bu);
     }
     if (dialogue->price_error) {
         yt2_text_draw(surface, 22, 103, "YOU DON'T HAVE ENOUGH GOLD.",

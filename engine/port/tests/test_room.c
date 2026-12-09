@@ -266,6 +266,8 @@ static void test_room_gate(void)
                         0u) == YT2_STATUS_OK);
     CHECK(yt2_room_embark(&room, &surface, present_noop, NULL) ==
           YT2_STATUS_OK);
+    /* Fresh-embark checkpoint: fn_0D36C's leg runs fn_0ABEC. */
+    yt2_room_update_skill_flags(&save.party);
 
     /* B1 state at the room checkpoint (frame 1743, tick 4165). */
     save.party.scene = 0x1A6u;

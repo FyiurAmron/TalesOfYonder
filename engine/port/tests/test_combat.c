@@ -2787,6 +2787,70 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Region-4 message link (fn_19299): transports page latched,
+       row click paints name + remaining uses; exhausted rides and
+       the unlatched gate stay silent. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->roster[0].icon_sel = 0xC000u; /* pegasus + eagle */
+        party->roster[0].transport[0] = 0u;
+        party->roster[0].transport[1] = 2u; /* eagle exhausted */
+        fix.room.shade_scene = 0x0200u;      /* day window */
+        fix.combat.member_page = 1;
+        fix.combat.member_page_member = 1u;
+        fix.room.f5062 &= (uint16_t)~0x1000u;
+        fix.combat.chest_side_panel_lines = 0u;
+        CHECK(yt2_combat_click(&fix.combat, 270, 104, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.chest_side_panel_lines == 0u); /* gate off */
+        fix.room.f5062 |= 0x1000u;
+        {
+            unsigned int before = frames;
+
+            CHECK(yt2_combat_click(&fix.combat, 270, 104, 0,
+                                   test_present_count, &frames) ==
+                  YT2_STATUS_OK);
+            CHECK(frames > before); /* pegasus info painted+presented */
+            CHECK(fix.combat.transport_info_open);
+            /* ESC dismisses the wait loop; reopen and travel to
+               the party's own cell (largest grid, center cell). */
+            CHECK(yt2_combat_key(&fix.combat, 0x1Bu, test_present_count,
+                                 &frames) == YT2_STATUS_OK);
+            CHECK(!fix.combat.transport_info_open);
+            CHECK(yt2_combat_click(&fix.combat, 270, 104, 0,
+                                   test_present_count, &frames) ==
+                  YT2_STATUS_OK);
+            CHECK(fix.combat.transport_info_open);
+            party->mean_navigation = 0x60u;
+            /* Largest tier is 27x17 @(12,8): centre cell (14,9)
+               is screen (120,76). */
+            CHECK(yt2_combat_click(&fix.combat, 120, 76, 0,
+                                   test_present_count, &frames) ==
+                  YT2_STATUS_OK);
+            CHECK(!fix.combat.transport_info_open);
+            CHECK(party->roster[0].transport[0] == 1u);
+            CHECK(party->x == 161u && party->y == 31u);
+        }
+        {
+            unsigned int before = frames;
+
+            CHECK(yt2_combat_click(&fix.combat, 270, 110, 0,
+                                   test_present_count, &frames) ==
+                  YT2_STATUS_OK);
+            CHECK(frames == before); /* eagle spent: silent */
+        }
+        test_formal_free(&fix);
+    }
+
     /* Shaded bolt staging (POISON ARROW shade 19 59 C9): flight
        still lands its solver damage exactly (w84 35 -> -21). */
     {
@@ -2849,6 +2913,58 @@ int test_combat(void)
         CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
                              &frames) == YT2_STATUS_OK);
         CHECK(obj->hp == 2000u);
+        test_formal_free(&fix);
+    }
+    /* Pay gate (sub_0C8CF): a flags&0x2000 type-1 record charges
+       the header BCD cost (gold) before apply; insufficient gold
+       paints the error line and applies nothing. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_dialogue *dialogue;
+        size_t at;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        dialogue = &fix.combat.dialogue;
+        dialogue->keyword_start = 15u;
+        dialogue->keyword_count = 100u;
+        dialogue->visible[0] = 2u;
+        dialogue->visible_count = 1u;
+        dialogue->current = 2u;
+        dialogue->state = YT2_DIALOGUE_MENU;
+        dialogue->challenge_cost[0] = 0u;
+        dialogue->challenge_cost[1] = 0u;
+        dialogue->challenge_cost[2] = 0x50u;
+        dialogue->challenge_cost[3] = 0u;
+        at = (size_t)YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+             (15u + 2u - 1u) * (size_t)YT2_WORLD_DIALOGUE_KEYWORD_SIZE;
+        fix.world.bytes[at + 0x0Fu] |= 0x20u; /* flags | 0x2000 */
+        fix.world.bytes[at + 0x10u] = 1u;    /* type 1 (gold) */
+        fix.world.bytes[at + 0x11u] = 0u;
+        fix.combat.dialogue_open = 1;
+        party->gold[2] = 0x99u;
+        party->gold[3] = 0x99u;
+        CHECK(yt2_combat_key(&fix.combat, '1', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(dialogue->pay_error_text[0] == '\0');
+        CHECK(party->gold[2] == 0x49u && party->gold[3] == 0x99u);
+        /* Insufficient gold: error line, purse untouched. */
+        dialogue->state = YT2_DIALOGUE_MENU;
+        dialogue->visible[0] = 2u;
+        dialogue->visible_count = 1u;
+        fix.combat.dialogue_open = 1;
+        party->gold[2] = 0x01u;
+        party->gold[3] = 0x00u;
+        CHECK(yt2_combat_key(&fix.combat, '1', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(strcmp(dialogue->pay_error_text,
+                     "YOU DON'T HAVE ENOUGH GOLD.") == 0);
+        CHECK(party->gold[2] == 0x01u && party->gold[3] == 0x00u);
         test_formal_free(&fix);
     }
     return test_failures == 0;

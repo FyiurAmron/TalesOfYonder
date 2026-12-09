@@ -510,6 +510,18 @@ int test_dialogue(void)
     {
         yt2_party party5;
 
+        CHECK(strcmp(yt2_dialogue_transport_name(0x8000u), "PEGASUS") == 0);
+        CHECK(strcmp(yt2_dialogue_transport_name(0x1000u),
+                     "MAGIC DRAGON") == 0);
+        CHECK(yt2_dialogue_transport_name(0x0800u) == NULL);
+        {
+            uint8_t cost[4];
+
+            CHECK(yt2_dialogue_transport_cost(0x4000u, cost));
+            CHECK(cost[0] == 0u && cost[1] == 1u && cost[2] == 0x50u &&
+                  cost[3] == 0u);
+            CHECK(!yt2_dialogue_transport_cost(0x0800u, cost));
+        }
 
         plant_header(bytes, 6u, 191u, 5u, 600u, 0u, 0u, 0u, 7u);
         yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
@@ -525,7 +537,8 @@ int test_dialogue(void)
         party5.roster[0].level = 2u;
         party5.gold[2] = 0x99u;
         party5.gold[3] = 0x99u; /* 9999 BCD */
-       {
+        /* text_start of RIDE (record 5) carries the transport bits. */
+        {
             yt2_dialogue_keyword ride;
 
             memset(&ride, 0, sizeof(ride));
@@ -777,6 +790,18 @@ int test_dialogue(void)
         CHECK(dialogue.current == 1u);
         CHECK(dialogue.state == YT2_DIALOGUE_MENU);
         CHECK(dialogue.flags_a == 0x0200u);
+        /* Transport buy entry at open (type&3000&1000). */
+        plant_header(bytes, 11u, 196u, 2u, 1100u, 0u, 0u, 0u, 0u);
+        plant_record(bytes, 1100u, 1u, "BUY PEGASUS", 0x0800u, 0x1000u, 0u);
+        plant_record(bytes, 1100u, 2u, "DONE", 0x0001u, 0u, 0u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                          1100u * YT2_WORLD_DIALOGUE_KEYWORD_SIZE + 0x12u,
+                      0x8000u);
+        CHECK(yt2_dialogue_open(bytes, size, &party10, 11u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.transport_info_visible);
+        CHECK(dialogue.member_page_pending);
+        CHECK(dialogue.type_word == 0x1001u);
 
     }
 
@@ -1076,9 +1101,95 @@ int test_dialogue(void)
         CHECK(yt2_dialogue_shade_pixel(0x25u, map) == 0x25u);
     }
 
+    /* Transport side-panel rows (fn_19299): nth set icon bit,
+       uses + day/night scene gates. */
+    {
+        unsigned int index = 99u;
+
+        CHECK(yt2_dialogue_transport_row(0xD000u, 2u, &index) == 0 &&
+              index == 0u);
+        CHECK(yt2_dialogue_transport_row(0xD000u, 3u, &index) == 1 &&
+              index == 1u);
+        CHECK(yt2_dialogue_transport_row(0xD000u, 4u, &index) == 3 &&
+              index == 3u);
+        CHECK(yt2_dialogue_transport_row(0xD000u, 5u, &index) == -1);
+        CHECK(yt2_dialogue_transport_row(0xD000u, 1u, &index) == -1);
+        CHECK(yt2_dialogue_transport_row(0xD000u, 6u, &index) == -1);
+        /* Pegasus uses 1, fly bits 1+2 (any time). */
+        CHECK(yt2_dialogue_transport_remaining(0u, 0u, 0x0100u) == 1);
+        CHECK(yt2_dialogue_transport_remaining(0u, 0u, 0x0200u) == 1);
+        CHECK(yt2_dialogue_transport_remaining(0u, 1u, 0x0200u) == -1);
+        /* Flying rug day-only; dragon night-only. */
+        CHECK(yt2_dialogue_transport_remaining(2u, 0u, 0x0200u) == 4);
+        CHECK(yt2_dialogue_transport_remaining(2u, 0u, 0x0100u) == -1);
+        CHECK(yt2_dialogue_transport_remaining(3u, 0u, 0x0100u) == 4);
+        CHECK(yt2_dialogue_transport_remaining(3u, 0u, 0x0200u) == -1);
+        CHECK(strcmp(yt2_dialogue_transport_at(3u), "MAGIC DRAGON") == 0);
+        CHECK(yt2_dialogue_transport_at(4u) == NULL);
+        /* Grid pic tables (DGROUP E5B3h/E1D7h spot values). */
+        CHECK(yt2_dialogue_grid_terrain_pic(0u) == 22u);
+        CHECK(yt2_dialogue_grid_terrain_pic(18u) == 39u);
+        CHECK(yt2_dialogue_grid_terrain_pic(57u) == 16u);
+        CHECK(yt2_dialogue_grid_terrain_pic(58u) == 0u);
+        CHECK(yt2_dialogue_grid_object_pic(0u) == 0u);
+        CHECK(yt2_dialogue_grid_object_pic(1u) == 49u);
+        CHECK(yt2_dialogue_grid_object_pic(17u) == 81u);
+        CHECK(yt2_dialogue_grid_object_pic(160u) == 0u);
+        /* Map index + draw gates (sub_1922E/sub_1924B). */
+        CHECK(yt2_dialogue_grid_map_index(0u, 0u) == 0u);
+        CHECK(yt2_dialogue_grid_map_index(39u, 23u) == 0u);
+        CHECK(yt2_dialogue_grid_map_index(40u, 0u) == 1u);
+        CHECK(yt2_dialogue_grid_map_index(0u, 24u) == 20u);
+        CHECK(yt2_dialogue_grid_map_index(799u, 143u) == 119u);
+        /* Same map always draws; cross-map needs party mode 1 and
+           cell map mode != 2 (sub_1973D). */
+        CHECK(yt2_dialogue_grid_draws(10u, 10u, 0u, 39u, 23u, 0u));
+        CHECK(!yt2_dialogue_grid_draws(10u, 10u, 0u, 40u, 10u, 2u));
+        CHECK(!yt2_dialogue_grid_draws(10u, 10u, 2u, 40u, 10u, 1u));
+        CHECK(!yt2_dialogue_grid_draws(10u, 10u, 1u, 40u, 10u, 2u));
+        CHECK(yt2_dialogue_grid_draws(10u, 10u, 1u, 40u, 10u, 1u));
+        CHECK(yt2_dialogue_grid_draws(10u, 10u, 1u, 40u, 10u, 0u));
+        CHECK(yt2_dialogue_grid_terrain_pic(60u) == 0u);
+        CHECK(yt2_dialogue_grid_terrain_pic(57u) == 16u);
+    }
+
     /* Transfer/password/stair-card tables (D46Dh/E01Dh/C34Bh). */
 
     /* Item-use legs (fn_19B42 branches): potions, scrolls, prices. */
+
+    /* Transfer/password/stair-card tables (D46Dh/E01Dh/C34Bh). */
+    {
+        yt2_transfer transfer;
+        unsigned int bank_word = 0u;
+        unsigned int dialog = 0u;
+        int message_only = 0;
+        const char *answer = NULL;
+        const char *const *lines = NULL;
+        unsigned int card_lines = 0u;
+
+        CHECK(yt2_dialogue_transfer(2u, &transfer) == YT2_STATUS_OK);
+        CHECK(transfer.x == 678u && transfer.y == 30u);
+        CHECK(transfer.facing == 0x8000u);
+        CHECK(transfer.flags == 0xA000u);
+        CHECK(yt2_dialogue_transfer(0u, &transfer) == YT2_STATUS_ERROR);
+        CHECK(yt2_dialogue_transfer(188u, &transfer) == YT2_STATUS_ERROR);
+        CHECK(yt2_dialogue_transfer_password(2u, &bank_word,
+                                             &(uint16_t){0}, &dialog,
+                                             &message_only, &answer));
+        CHECK(bank_word == 7u && dialog == 36u && !message_only);
+        CHECK(strcmp(answer, "ALEXANDER   ") == 0);
+        CHECK(yt2_dialogue_transfer_password(170u, &bank_word,
+                                             &(uint16_t){0}, &dialog,
+                                             &message_only, &answer));
+        CHECK(message_only);
+        CHECK(!yt2_dialogue_transfer_password(999u, &bank_word,
+                                              &(uint16_t){0}, &dialog,
+                                              &message_only, &answer));
+        CHECK(yt2_dialogue_stair_card(0u, &lines, &card_lines));
+        CHECK(card_lines == 16u);
+        CHECK(strstr(lines[0], "D E S I G N E R S") != NULL);
+        CHECK(!yt2_dialogue_stair_card(7u, &lines, &card_lines));
+    }
 
     /* Bad NPC ids fail cleanly. */
     CHECK(yt2_dialogue_open(bytes, size, &party, 4000u, &dialogue) ==

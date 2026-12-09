@@ -1,6 +1,8 @@
 #include "yt2/combat.h"
 static int combat_loot_peek(yt2_combat *combat, int x, int y,
                             yt2_room_present_fn present, void *context);
+static void combat_flush_staged(yt2_combat *combat);
+static int combat_transfer_consume(yt2_combat *combat, unsigned int id);
 static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
                                     unsigned int id, int plus, int statleg);
 static uint32_t combat_cast_bcd_value(const uint8_t bcd[4]);
@@ -120,6 +122,7 @@ static void combat_monster_turn(yt2_combat *combat, unsigned int engaged,
                                 yt2_room_present_fn present, void *context);
 static void combat_build_queue(yt2_combat *combat);
 static void combat_paint_highlight(yt2_combat *combat);
+static void combat_transport_grid_paint(yt2_combat *combat);
 static void combat_paint_sheet(yt2_combat *combat,
                                const yt2_character *member, unsigned int slot);
 static void combat_paint_sheet_panel(yt2_combat *combat,
@@ -218,6 +221,9 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->award_pending = 0;
     combat->menu_requested = 0;
     combat->member_page = 0;
+    combat->member_page_member = 0u;
+    combat->transport_info_open = 0;
+    combat->transport_info_index = 0u;
     combat->sheet_open = 0u;
     combat->dialogue_open = 0;
     combat->dialogue_pack_mode = 0u;
@@ -225,6 +231,13 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->dialogue_object = 0;
     combat->dialogue_picker_open = 0;
     combat->dialogue_bonus_open = 0;
+    combat->transfer_open = 0;
+    combat->transfer_pending_id = 0u;
+    combat->transfer_dialog = 0u;
+    combat->transfer_len = 0u;
+    combat->stairs_show = 0;
+    combat->stairs_card = 0u;
+    combat->exit_pending = 0;
     combat->cast_open = 0;
     combat->cast_target_open = 0;
     combat->cast_confirm_open = 0;
@@ -2934,7 +2947,8 @@ static int combat_repaint_impl(yt2_combat *combat,
                           combat->dialogue_picker_itemuse));
     if (combat->chest_open || combat->chest_prompt ||
         combat->chest_paint_stale || combat->dialogue_open ||
-        combat->cast_open) {
+        combat->cast_open || combat->transfer_open ||
+        combat->stairs_show) {
         /* fn_10E6A: modal repaints reuse the retained view line
            (the open-modal ++ above survives until close). */
         yt2_room_render_stale(room, combat->surface);
@@ -2981,6 +2995,46 @@ static int combat_repaint_impl(yt2_combat *combat,
                 }
             }
         }
+    }
+    if (combat->stairs_show) {
+        /* fn_01488 interlude card over the retained frame. */
+        const yt2_picture_group *group =
+            yt2_pictures_group(combat->pictures, 0u);
+        const uint8_t *pic = yt2_picture_data(combat->pictures, 0u, 5u);
+        const char *const *lines = NULL;
+        unsigned int count = 0u;
+
+        if (group != NULL && pic != NULL) {
+            yt2_surface_blit(combat->surface, 1, 1, pic, group->width,
+                             group->height);
+        }
+        if (yt2_dialogue_stair_card(combat->stairs_card, &lines, &count)) {
+            for (unsigned int i = 0u; i < count; i++) {
+                yt2_text_draw(combat->surface, 40, 87 + (int)i * 6,
+                              lines[i], 0xE0u);
+            }
+            for (unsigned int i = 0u; i < count; i++) {
+                yt2_text_draw(combat->surface, 39, 86 + (int)i * 6,
+                              lines[i], 0xEBu);
+            }
+        }
+    }
+    if (combat->transfer_open && combat->world != NULL &&
+        combat->room->party != NULL) {
+        /* Password prompt (fn_0A834 mode 0x2000) + input echo. */
+        char prompt[2][24];
+        char echo[16];
+
+        chest_side_panel_clear(combat, 1u);
+        if (combat->transfer_dialog != 0u &&
+            yt2_dialogue_password_prompt(combat->transfer_dialog, prompt)) {
+            yt2_text_draw(combat->surface, 240, 96, prompt[0], 0x8Au);
+            yt2_text_draw(combat->surface, 240, 102, prompt[1], 0x8Au);
+        }
+        memcpy(echo, combat->transfer_text, combat->transfer_len);
+        echo[combat->transfer_len] = '-';
+        echo[combat->transfer_len + 1u] = '\0';
+        yt2_text_draw_opaque(combat->surface, 240, 114, echo, 0x0Fu, 0x04u);
     }
     if (combat->cast_open && combat->world != NULL &&
         combat->room->party != NULL) {
@@ -3259,6 +3313,35 @@ static int combat_repaint_impl(yt2_combat *combat,
                           0x8Au);
         }
     }
+    if (combat->transport_info_open) {
+        combat_transport_grid_paint(combat);
+    }
+    if (combat->transport_info_open &&
+        combat->member_page_member >= 1u &&
+        combat->member_page_member <= 4u) {
+        /* fn_19299 info paint: name at (241,87) 0x8A, remaining
+           count at (241,96), "USES TODAY." at (241,102). */
+        unsigned int slot =
+            combat->room->party->assigned[combat->member_page_member - 1u];
+
+        if (slot != 0u && slot <= YT2_ROSTER_SLOTS) {
+            yt2_character *member = &combat->room->party->roster[slot - 1u];
+            int remaining = yt2_dialogue_transport_remaining(
+                combat->transport_info_index,
+                member->transport[combat->transport_info_index],
+                combat->room->shade_scene);
+            char line[24];
+
+            yt2_text_draw(combat->surface, 241, 87,
+                          yt2_dialogue_transport_at(
+                              combat->transport_info_index),
+                          0x8Au);
+            snprintf(line, sizeof(line), "%d REMAINING",
+                     remaining > 0 ? remaining : 0);
+            yt2_text_draw(combat->surface, 241, 96, line, 0x0Fu);
+            yt2_text_draw(combat->surface, 241, 102, "USES TODAY.", 0x0Fu);
+        }
+    }
     if (combat->chest_side_panel_lines > 0u) {
         chest_side_panel_paint(combat);
     }
@@ -3323,6 +3406,13 @@ static const combat_box chest_regions[] = {
     {240, 312, 96, 156, 4},
     {240, 312, 160, 194, 5},
     {0, 232, 144, 199, 6},
+};
+
+/* Side-panel message rows (0x5D64): transport rows 1..5. */
+static const combat_box chest_message_rows[] = {
+    {240, 311, 96, 101, 1}, {240, 311, 102, 107, 2},
+    {240, 311, 108, 113, 3}, {240, 311, 114, 119, 4},
+    {240, 311, 120, 125, 5},
 };
 
 /* Loot cells (0x63CE): 4x2, ids 1..8. */
@@ -4015,6 +4105,7 @@ static int combat_member_page(yt2_combat *combat, unsigned int member,
     /* Pages are silent (B1's SFX 9 is a countdown blip gated
        on v_5064 bit 0x40, never set by the page paints). */
     combat->member_page = 1;
+    combat->member_page_member = member;
     if (present != NULL) {
         present(context);
     }
@@ -6789,6 +6880,75 @@ static void combat_dialogue_after_present(yt2_combat *combat)
    member saves as the opener (active[0], B1's v_94F3) and the armed
    post-select arms rerun (buy editor, sell pack, or object modal);
    a dead/out pick buzzes and stays (fn_0A692). */
+/*
+ * sub_0C8CF pay gate (flags&0x2000 records): type 1/2/3 pay the
+ * header BCD cost from gold/ore/nuore, other types consume one
+ * item via fn_0CE82+fn_179C4 (combat_transfer_consume). Success
+ * latches f5060&0x40 and proceeds to dispatch; failure paints
+ * the error line in place of the record text and skips apply.
+ * Returns 1 when handled (dispatch must be skipped).
+ */
+static int combat_dialogue_pay_gate(yt2_combat *combat,
+                                    unsigned int index)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+    yt2_party *party = combat->room->party;
+    yt2_dialogue_keyword keyword;
+    uint8_t *purse = NULL;
+    const char *error = NULL;
+
+    if (combat->world == NULL || party == NULL ||
+        yt2_dialogue_keyword_at(combat->world->bytes,
+                                combat->world->size, dialogue, index,
+                                &keyword) != YT2_STATUS_OK ||
+        (keyword.flags & 0x2000u) == 0u) {
+        return 0;
+    }
+    /* sub_0C8CF clears the quest-live latch on entry. */
+    combat->room->f5060 &= (uint16_t)~0x40u;
+    dialogue->pay_error_text[0] = '\0';
+    if (keyword.type == 1u) {
+        purse = party->gold;
+        error = "YOU DON'T HAVE ENOUGH GOLD.";
+    } else if (keyword.type == 2u) {
+        purse = party->ore;
+        error = "YOU DON'T HAVE ENOUGH RIGHT NOW. ";
+    } else if (keyword.type == 3u) {
+        purse = party->nuore;
+        error = "YOU DON'T HAVE ENOUGH RIGHT NOW. ";
+    }
+    if (purse != NULL) {
+        uint32_t have = combat_cast_bcd_value(purse);
+        uint32_t cost = combat_cast_bcd_value(dialogue->challenge_cost);
+
+        if (have < cost) {
+            snprintf(dialogue->pay_error_text,
+                     sizeof(dialogue->pay_error_text), "%s", error);
+        } else {
+            combat_cast_bcd_set(purse, have - cost);
+            combat->room->f5060 |= 0x40u;
+            return 0;
+        }
+    } else if (combat_transfer_consume(combat, keyword.type)) {
+        combat->room->f5060 |= 0x40u;
+        return 0;
+    } else {
+        snprintf(dialogue->pay_error_text,
+                 sizeof(dialogue->pay_error_text),
+                 "YOU DON'T SEEM TO HAVE THAT ITEM.");
+    }
+    /* B1 still applies the record on gate failure (loc_07CB7
+       fn_0BC0E; quest effects gated off by the cleared latch),
+       then rebuilds the menu from the applied flags. */
+    yt2_dialogue_apply(party, dialogue, &keyword, 0);
+    yt2_dialogue_build_menu(combat->world->bytes, combat->world->size,
+                            party, dialogue);
+    dialogue->state = (keyword.flags & 0x01u) != 0u
+                          ? YT2_DIALOGUE_WAIT_CLOSE
+                          : YT2_DIALOGUE_MENU;
+    return 1;
+}
+
 static int combat_dialogue_picker_confirm(yt2_combat *combat,
                                           unsigned int slot,
                                           yt2_room_present_fn present,
@@ -6847,6 +7007,10 @@ static void combat_dialogue_object_closed(yt2_combat *combat)
     combat->room->f5060 &= (uint16_t)~0x20u;
     if (combat->world == NULL || combat->room->party == NULL ||
         dialogue->visible_count == 0u) {
+        return;
+    }
+    if (combat_dialogue_pay_gate(combat, dialogue->visible[0])) {
+        combat_dialogue_save_party(combat);
         return;
     }
     yt2_dialogue_dispatch_record(combat->world->bytes, combat->world->size,
@@ -6967,6 +7131,11 @@ static int combat_dialogue_picker_confirm(yt2_combat *combat,
             yt2_dialogue_open(combat->world->bytes, combat->world->size,
                               party, npc, &combat->dialogue) ==
                 YT2_STATUS_OK) {
+            combat_flush_staged(combat);
+            yt2_dialogue_seed_bags(party, combat->items,
+                                   combat->paperdoll.store_base,
+                                   combat->paperdoll.store_size,
+                                   &combat->dialogue);
             combat->dialogue.translator_slot = slot;
             combat->dialogue_open = 1;
             combat->room->f5060 |= 0x80u;
@@ -6994,6 +7163,9 @@ static int combat_dialogue_buy_redispatch(yt2_combat *combat,
     combat->dialogue_buy_error = 0;
     combat->dialogue_buy_len = 0u;
     combat->dialogue_buy_text[0] = '\0';
+    if (combat_dialogue_pay_gate(combat, 1u)) {
+        return yt2_combat_repaint(combat, present, context);
+    }
     if (combat->world == NULL || combat->room->party == NULL ||
         yt2_dialogue_dispatch_record(combat->world->bytes,
                                      combat->world->size,
@@ -7024,6 +7196,15 @@ static int combat_dialogue_buy_redispatch(yt2_combat *combat,
             yt2_room_paint_portraits(combat->room->party, combat->pictures,
                                      combat->surface);
             present(context);
+        }
+        if (dialogue->transport_bought && status == YT2_STATUS_OK) {
+            /* fn_1620A transports page after a transport purchase. */
+            dialogue->transport_bought = 0;
+            return combat_member_page(combat, 1u, 4u, present, context, 1);
+        }
+        if (dialogue->member_page_pending && status == YT2_STATUS_OK) {
+            dialogue->member_page_pending = 0;
+            return combat_member_page(combat, 1u, 4u, present, context, 1);
         }
         return status;
     }
@@ -8717,6 +8898,56 @@ static int combat_cast_try(yt2_combat *combat, yt2_room_present_fn present,
                                present, context);
 }
 
+/* Cast paging keys (loc_0E277/292/2CB/2DE scancodes). */
+int yt2_combat_cast_page_key(yt2_combat *combat, unsigned int scancode,
+                             yt2_room_present_fn present, void *context)
+{
+    unsigned int pages = (combat->cast_count + 12u) / 13u;
+
+    if (!combat->cast_open || combat->cast_target_open ||
+        combat->cast_confirm_open) {
+        return YT2_STATUS_OK;
+    }
+    if (scancode == 0x49u) { /* PgUp */
+        if (combat->cast_page <= 1u) {
+            combat->cast_selected = 0u;
+        } else {
+            combat->cast_page--;
+            combat->cast_selected = (combat->cast_page - 1u) * 13u;
+        }
+    } else if (scancode == 0x51u) { /* PgDn */
+        if (combat->cast_page >= pages) {
+            combat->cast_selected =
+                combat->cast_count > 0u ? combat->cast_count - 1u : 0u;
+        } else {
+            combat->cast_page++;
+            combat->cast_selected = (combat->cast_page - 1u) * 13u;
+            if (combat->cast_selected >= combat->cast_count &&
+                combat->cast_count > 0u) {
+                combat->cast_selected = combat->cast_count - 1u;
+            }
+        }
+    } else if (scancode == 0x48u) { /* Home */
+        if (combat->cast_selected == 0u) {
+            return YT2_STATUS_OK;
+        }
+        combat->cast_selected--;
+        combat->cast_page = combat->cast_selected / 13u + 1u;
+    } else if (scancode == 0x50u) { /* End */
+        unsigned int last =
+            combat->cast_count > 0u ? combat->cast_count - 1u : 0u;
+
+        if (combat->cast_selected >= last) {
+            return YT2_STATUS_OK;
+        }
+        combat->cast_selected++;
+        combat->cast_page = combat->cast_selected / 13u + 1u;
+    } else {
+        return YT2_STATUS_OK;
+    }
+    return yt2_combat_repaint(combat, present, context);
+}
+
 static int combat_cast_key(yt2_combat *combat, unsigned int ascii,
                            yt2_room_present_fn present, void *context)
 {
@@ -8916,6 +9147,10 @@ static int combat_dialogue_key(yt2_combat *combat, unsigned int ascii,
     } else {
         return YT2_STATUS_OK;
     }
+    if (pick >= 1u && pick <= dialogue->visible_count &&
+        combat_dialogue_pay_gate(combat, dialogue->visible[pick - 1u])) {
+        return yt2_combat_repaint(combat, present, context);
+    }
     if (combat->world == NULL || combat->room->party == NULL ||
         yt2_dialogue_select(combat->world->bytes, combat->world->size,
                             combat->room->party, dialogue, pick,
@@ -8944,6 +9179,15 @@ static int combat_dialogue_key(yt2_combat *combat, unsigned int ascii,
             yt2_room_paint_portraits(combat->room->party, combat->pictures,
                                      combat->surface);
             present(context);
+        }
+        if (dialogue->transport_bought && status == YT2_STATUS_OK) {
+            /* fn_1620A transports page after a transport purchase. */
+            dialogue->transport_bought = 0;
+            return combat_member_page(combat, 1u, 4u, present, context, 1);
+        }
+        if (dialogue->member_page_pending && status == YT2_STATUS_OK) {
+            dialogue->member_page_pending = 0;
+            return combat_member_page(combat, 1u, 4u, present, context, 1);
         }
         return status;
     }
@@ -9060,6 +9304,10 @@ static int combat_dialogue_click(yt2_combat *combat, int x, int y, int right,
             return YT2_STATUS_OK;
         }
     }
+    if (pick >= 1u && pick <= dialogue->visible_count &&
+        combat_dialogue_pay_gate(combat, dialogue->visible[pick - 1u])) {
+        return yt2_combat_repaint(combat, present, context);
+    }
     if (combat->world == NULL || combat->room->party == NULL ||
         yt2_dialogue_select(combat->world->bytes, combat->world->size,
                             combat->room->party, dialogue, pick,
@@ -9088,6 +9336,15 @@ static int combat_dialogue_click(yt2_combat *combat, int x, int y, int right,
             yt2_room_paint_portraits(combat->room->party, combat->pictures,
                                      combat->surface);
             present(context);
+        }
+        if (dialogue->transport_bought && status == YT2_STATUS_OK) {
+            /* fn_1620A transports page after a transport purchase. */
+            dialogue->transport_bought = 0;
+            return combat_member_page(combat, 1u, 4u, present, context, 1);
+        }
+        if (dialogue->member_page_pending && status == YT2_STATUS_OK) {
+            dialogue->member_page_pending = 0;
+            return combat_member_page(combat, 1u, 4u, present, context, 1);
         }
         return status;
     }
@@ -9124,6 +9381,11 @@ static int combat_dialogue_try_open(yt2_combat *combat, unsigned int npc,
                               &combat->dialogue) != YT2_STATUS_OK) {
             return 0;
         }
+        combat_flush_staged(combat);
+        yt2_dialogue_seed_bags(combat->room->party, combat->items,
+                               combat->paperdoll.store_base,
+                               combat->paperdoll.store_size,
+                               &combat->dialogue);
         combat->dialogue.translator_slot = (unsigned int)saved;
         combat->dialogue_open = 1;
         combat->room->f5060 |= 0x80u;
@@ -9136,11 +9398,622 @@ static int combat_dialogue_try_open(yt2_combat *combat, unsigned int npc,
                           &combat->dialogue) != YT2_STATUS_OK) {
         return 0;
     }
+    combat_flush_staged(combat);
+    yt2_dialogue_seed_bags(combat->room->party, combat->items,
+                           combat->paperdoll.store_base,
+                           combat->paperdoll.store_size,
+                           &combat->dialogue);
     combat->dialogue_open = 1;
     combat->room->f5060 |= 0x80u;
     combat->chest_side_panel_lines = 0u;
     *paint = 1;
     return 1;
+}
+
+
+/* Toll consume (sub_0A648/fn_10AEE): remove one unit of item `id` from
+   the pool, any assigned pack, then equipment (fn_0CE82 order).
+   Returns the remaining equipped-side count source for bit clearing
+   via the caller-side recount, or -1 when not held. */
+/* fn_179C4 consume at the fn_0CE82-resolved slot (pool, then pack,
+   then equipment): stackable rows (param word2 &1) decrement and
+   only clear at zero; other rows clear outright. Clearing a pack
+   or equipment slot subtracts the def weight from the member's
+   carried weight (member+118h). */
+/* fn_19AC4: write every staged container's cells to its store
+   (non-clearing) before a held-item search or weapon use. */
+static void combat_flush_staged(yt2_combat *combat)
+{
+    yt2_party *party = combat->room->party;
+
+    for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
+        unsigned int slot = party->assigned[m];
+        yt2_character *member;
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[slot - 1u];
+        for (unsigned int sidx = 0u; sidx < YT2_CONTAINER_SLOTS; sidx++) {
+            if (member->stage[sidx].id != 0u) {
+                yt2_paperdoll_store_write(&combat->paperdoll,
+                                          &member->stage[sidx]);
+            }
+        }
+    }
+}
+
+/* fn_179C4 consume at the fn_0CE82-resolved slot (pool, then the
+   per-member walk with container descent interleaved; no direct
+   equipment leg — B1 resolves equipment slots through the gate
+   words 5116/5118 instead): stackable rows (param word2 &1)
+   decrement and only clear at zero; other rows clear outright.
+   Clearing a pack, store or equipment slot subtracts the def
+   weight from the member's carried weight (member+118h). */
+static int combat_transfer_consume(yt2_combat *combat, unsigned int id)
+{
+    yt2_party *party = combat->room->party;
+    const uint8_t *def = NULL;
+    const uint8_t *row = NULL;
+    int stackable = 0;
+    uint16_t weight = 0u;
+    unsigned int i;
+
+    combat_flush_staged(combat);
+    if (combat_item(combat, id, &def, &row) == YT2_STATUS_OK) {
+        if (row != NULL && (combat_read16(row + 2u) & 1u) != 0u) {
+            stackable = 1;
+        }
+        if (def != NULL) {
+            weight = chest_def_weight(def);
+        }
+    }
+    for (i = 0u; i < YT2_POOL_SLOTS; i++) {
+        if (party->pool[i].id == id) {
+            if (stackable && party->pool[i].count > 1u) {
+                party->pool[i].count--;
+            } else {
+                party->pool[i].id = 0u;
+                party->pool[i].count = 0u;
+            }
+            return 1;
+        }
+    }
+    /* Per-member walk (sub_0CF31): pack slots with container
+       descent interleaved, then the equipment container leg. */
+    for (i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+        unsigned int slot = party->assigned[i];
+        yt2_character *member;
+        unsigned int j;
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[slot - 1u];
+        for (j = 0u; j < YT2_PACK_SLOTS; j++) {
+            if (member->pack[j].id == id) {
+                if (stackable && member->pack[j].count > 1u) {
+                    member->pack[j].count--;
+                } else {
+                    member->pack[j].id = 0u;
+                    member->pack[j].count = 0u;
+                    member->carried_weight =
+                        (uint16_t)(member->carried_weight - weight);
+                }
+                return 1;
+            }
+            if (member->pack[j].id != 0u) {
+                const uint8_t *cdef =
+                    yt2_item_def(combat->items, member->pack[j].id);
+
+                if (cdef != NULL &&
+                    (combat_read16(cdef + 12u) & 0x2000u) != 0u) {
+                    uint16_t *cell_id = NULL;
+                    uint16_t *cell_count = NULL;
+                    unsigned int mslot = 0u;
+
+                    if (yt2_party_bag_find_store(
+                            party, combat->items,
+                            combat->paperdoll.store_base,
+                            combat->paperdoll.store_size,
+                            member->pack[j].count, id, &cell_id,
+                            &cell_count, &mslot, slot)) {
+                        if (stackable && *cell_count > 1u) {
+                            (*cell_count)--;
+                        } else {
+                            *cell_id = 0u;
+                            *cell_count = 0u;
+                            member->carried_weight = (uint16_t)(
+                                member->carried_weight - weight);
+                        }
+                        return 1;
+                    }
+                }
+            }
+        }
+        for (j = 0u; j < YT2_EQUIPMENT_SLOTS; j++) {
+            const uint8_t *cdef;
+
+            if (member->equipment[j].id == 0u) {
+                continue;
+            }
+            cdef = yt2_item_def(combat->items, member->equipment[j].id);
+            if (cdef == NULL ||
+                (combat_read16(cdef + 12u) & 0x2000u) == 0u) {
+                continue;
+            }
+            {
+                uint16_t *cell_id = NULL;
+                uint16_t *cell_count = NULL;
+                unsigned int mslot = 0u;
+
+                if (yt2_party_bag_find_store(
+                        party, combat->items,
+                        combat->paperdoll.store_base,
+                        combat->paperdoll.store_size,
+                        member->equipment[j].count, id, &cell_id,
+                        &cell_count, &mslot, slot)) {
+                    if (stackable && *cell_count > 1u) {
+                        (*cell_count)--;
+                    } else {
+                        *cell_id = 0u;
+                        *cell_count = 0u;
+                        member->carried_weight = (uint16_t)(
+                            member->carried_weight - weight);
+                    }
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* sub_10BE4 slot resolution (fn_0CE82 order): rewrite the found
+   slot's id word in place (toll lighting 8->9 etc.), count kept. */
+static int combat_toll_transform(yt2_combat *combat, unsigned int from,
+                                 unsigned int to)
+{
+    yt2_party *party = combat->room->party;
+    unsigned int i;
+
+    for (i = 0u; i < YT2_POOL_SLOTS; i++) {
+        if (party->pool[i].id == from) {
+            party->pool[i].id = (uint16_t)to;
+            return 1;
+        }
+    }
+    for (i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+        unsigned int slot = party->assigned[i];
+        yt2_character *member;
+        unsigned int j;
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[slot - 1u];
+        for (j = 0u; j < YT2_PACK_SLOTS; j++) {
+            if (member->pack[j].id == from) {
+                member->pack[j].id = (uint16_t)to;
+                return 1;
+            }
+        }
+        for (j = 0u; j < YT2_EQUIPMENT_SLOTS; j++) {
+            if (member->equipment[j].id == from) {
+                member->equipment[j].id = (uint16_t)to;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* fn_10AEE: counter-- (clearing the 9469 bit at zero) and the lit
+   slot rewrites to its unlit id; SFX 9. */
+static int combat_toll_off(yt2_combat *combat, unsigned int t)
+{
+    static const unsigned int lit[3] = {9u, 15u, 12u};
+    static const unsigned int unlit[3] = {8u, 14u, 11u};
+    static const uint16_t bits[3] = {0x2000u, 0x0800u, 0x0400u};
+    yt2_party *party = combat->room->party;
+
+    if (!combat_toll_transform(combat, lit[t], unlit[t])) {
+        return 0;
+    }
+    if (party->equip_counts[t] > 0u) {
+        party->equip_counts[t]--;
+    }
+    if (party->equip_counts[t] == 0u) {
+        party->transfer_flags &= (uint16_t)~bits[t];
+    }
+    combat_sfx(combat, 9u);
+    return 1;
+}
+
+/* sub_0A648 toll: per type, spend the snapshot counter count,
+   re-resolving (and un-lighting) one equipped unit per iteration;
+   a type with no resolvable unit stops without spending more. */
+static void combat_transfer_toll(yt2_combat *combat)
+{
+    yt2_party *party = combat->room->party;
+
+    for (unsigned int t = 0u; t < 3u; t++) {
+        unsigned int count = party->equip_counts[t];
+
+        for (unsigned int k = 0u; k < count; k++) {
+            if (!combat_toll_off(combat, t)) {
+                break;
+            }
+        }
+    }
+}
+
+/* Apply a transfer destination (fn_0A4B6 tail). */
+static void combat_transfer_apply(yt2_combat *combat,
+                                  const yt2_transfer *entry)
+{
+    yt2_party *party = combat->room->party;
+    unsigned int x = entry->x;
+    unsigned int y = entry->y;
+
+    if (entry->sfx != 0u) {
+        combat_sfx(combat, entry->sfx);
+    }
+    party->transfer_flags &= (uint16_t)~0x0007u;
+    if ((entry->flags & 0x8000u) != 0u) {
+        party->transfer_flags |= 4u;
+    } else if ((entry->flags & 0x4000u) != 0u) {
+        combat_transfer_toll(combat);
+        party->transfer_flags |= 2u;
+    } else if ((entry->flags & 0x1000u) != 0u) {
+        party->transfer_flags |= 1u;
+    }
+    if ((entry->flags & 0x0800u) != 0u && x == 0x62u && y == 0x53u &&
+        !(party->scene > 0x1A4u && party->scene < 0x474u)) {
+        x = 0x17Au;
+        y = 0x0E3u;
+    }
+    party->x = (uint16_t)x;
+    party->y = (uint16_t)y;
+    party->facing = entry->facing;
+    yt2_room_relocate(combat->room);
+    /* fn_0A4B6 tail order: fn_10BF6 relocate, fn_1203A probe, then
+       the music words ([si+0Ah] -> v_94A1, [si+0Ch] -> v_94A3) are
+       stored, so neither sector music nor the probe overwrites the
+       destination music outside B1's sequence. */
+    yt2_room_probe_neighbours(combat->room);
+    party->music_id = entry->music;
+    party->hdr54 = entry->unk0c;
+    combat_dialogue_save_party(combat);
+}
+
+/* Transfer attempt (loc_0049A): password gate then apply. */
+static int combat_transfer_attempt(yt2_combat *combat, unsigned int id,
+                                   int *paint)
+{
+    yt2_transfer entry;
+
+    if (yt2_dialogue_transfer(id, &entry) != YT2_STATUS_OK) {
+        return YT2_STATUS_OK;
+    }
+    if ((entry.flags & 0x2000u) != 0u) {
+        unsigned int bank_word = 0u;
+        unsigned int dialog = 0u;
+        int message_only = 0;
+        const char *answer = NULL;
+        uint16_t mask = 0u;
+
+        if (!yt2_dialogue_transfer_password(id, &bank_word, &mask, &dialog,
+                                            &message_only, &answer) ||
+            bank_word >= YT2_QUEST_FLAG_WORDS) {
+            return YT2_STATUS_OK; /* unknown gate: blocked silent */
+        }
+        if ((combat->room->party->quest_flags[bank_word] & mask) == 0u) {
+            if (message_only) {
+                chest_set_side_panel(combat, "LOCKED",
+                                     CHEST_SIDE_PANEL_COLOR, NULL, 0u, NULL,
+                                     0u);
+                *paint = 1;
+                return YT2_STATUS_OK;
+            }
+            combat->transfer_pending_id = id;
+            combat->transfer_dialog = dialog;
+            combat->transfer_open = 1;
+            combat->transfer_len = 0u;
+            combat->transfer_text[0] = '\0';
+            *paint = 1;
+            return YT2_STATUS_OK;
+        }
+    }
+    combat_transfer_apply(combat, &entry);
+    *paint = 1;
+    return YT2_STATUS_OK;
+}
+
+/* Password submit (sub_0A5F9 compare): folded prefix match against
+   the space-terminated answer. */
+static int combat_transfer_submit(yt2_combat *combat,
+                                  yt2_room_present_fn present, void *context)
+{
+    unsigned int bank_word = 0u;
+    unsigned int dialog = 0u;
+    unsigned int id = combat->transfer_pending_id;
+    int message_only = 0;
+    const char *answer = NULL;
+    uint16_t mask = 0u;
+    yt2_transfer entry;
+    int match = 1;
+
+    combat->transfer_open = 0;
+    combat->transfer_pending_id = 0u;
+    combat->transfer_dialog = 0u;
+    if (!yt2_dialogue_transfer_password(id, &bank_word, &mask, &dialog,
+                                        &message_only, &answer) ||
+        answer == NULL) {
+        combat->transfer_len = 0u;
+        combat->transfer_text[0] = '\0';
+        return yt2_combat_repaint(combat, present, context);
+    }
+    for (unsigned int i = 0u; i < 12u; i++) {
+        char want = answer[i];
+        char got = i < combat->transfer_len ? combat->transfer_text[i] : 0;
+
+        if (want == ' ' || want == '\0') {
+            break;
+        }
+        if (got >= 'a' && got <= 'z') {
+            got = (char)(got - 'a' + 'A');
+        }
+        if (got != want) {
+            match = 0;
+            break;
+        }
+    }
+    combat->transfer_len = 0u;
+    combat->transfer_text[0] = '\0';
+    if (match && bank_word < YT2_QUEST_FLAG_WORDS) {
+        combat->room->party->quest_flags[bank_word] |= mask;
+        combat_dialogue_save_party(combat);
+    }
+    if (match &&
+        yt2_dialogue_transfer(id, &entry) == YT2_STATUS_OK) {
+        combat_transfer_apply(combat, &entry);
+    }
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* Stairs (loc_00554): quest-gated message or the credits interlude. */
+/* Transport grid dimensions by party mean navigation (loc_19304
+   thresholds on v_9497). */
+static void combat_transport_grid_dims(const yt2_party *party,
+                                       unsigned int *dim_x,
+                                       unsigned int *dim_y, int *origin_x,
+                                       int *origin_y)
+{
+    if (party->mean_navigation < 0x41u) {
+        *dim_x = 11u; *dim_y = 7u; *origin_x = 0x4C; *origin_y = 0x30;
+    } else if (party->mean_navigation < 0x50u) {
+        *dim_x = 17u; *dim_y = 9u; *origin_x = 0x34; *origin_y = 0x28;
+    } else if (party->mean_navigation < 0x5Fu) {
+        *dim_x = 23u; *dim_y = 13u; *origin_x = 0x1C; *origin_y = 0x18;
+    } else {
+        /* fn_19299's last tier: v_5096=1Bh, v_509C=11h (27x17). */
+        *dim_x = 27u; *dim_y = 17u; *origin_x = 0x0C; *origin_y = 8;
+    }
+}
+
+/*
+ * Transport grid overlay (fn_19299 paint): pic19 tile field over
+ * the viewport, visited cells redrawn with terrain/object pics
+ * (sub_1973D) under the sub_1922E/sub_1924B gates (same-map, or
+ * party mode 1 with cell mode 2; the mode byte is the tile flags
+ * byte, zero in file data), facing arrow at (116,72) (sub_1995A).
+ */
+static void combat_transport_grid_paint(yt2_combat *combat)
+{
+    yt2_party *party = combat->room->party;
+    const yt2_picture_group *group =
+        yt2_pictures_group(combat->pictures, 9u);
+    yt2_surface *surface = combat->surface;
+    const uint8_t *tile;
+    unsigned int dim_x;
+    unsigned int dim_y;
+    int origin_x;
+    int origin_y;
+    int base_x;
+    int base_y;
+    unsigned int party_mode;
+    unsigned int arrow;
+
+    if (group == NULL || combat->world == NULL ||
+        combat->world->tiles == NULL) {
+        return;
+    }
+    tile = yt2_picture_data(combat->pictures, 9u, 19u);
+    if (tile != NULL) {
+        for (unsigned int row = 0u; row < 17u; row++) {
+            for (unsigned int col = 0u; col < 28u; col++) {
+                (void)yt2_surface_blit_transparent(
+                    surface, 8 + (int)col * 8, 8 + (int)row * 8, tile,
+                    group->width, group->height, 0xFFu);
+            }
+        }
+    }
+    combat_transport_grid_dims(party, &dim_x, &dim_y, &origin_x, &origin_y);
+    base_x = (int)party->x - (int)((dim_x - 1u) >> 1);
+    base_y = (int)party->y - (int)((dim_y - 1u) >> 1);
+    /* sub_1924B mode byte = map descriptor type (+5h). */
+    party_mode = 0u;
+    if (party->x < YT2_WORLD_TILES_X && party->y < YT2_WORLD_TILES_Y) {
+        party_mode = combat->world->maps[yt2_dialogue_grid_map_index(
+                                            party->x, party->y)]
+                         .type;
+    }
+    for (unsigned int cy = 0u; cy < dim_y; cy++) {
+        for (unsigned int cx = 0u; cx < dim_x; cx++) {
+            int wx = base_x + (int)cx;
+            int wy = base_y + (int)cy;
+            const yt2_tile *cell;
+            unsigned int picid;
+            const uint8_t *pic;
+
+            if (wx < 0 || wy < 0 || wx >= (int)YT2_WORLD_TILES_X ||
+                wy >= (int)YT2_WORLD_TILES_Y ||
+                !yt2_room_visited_at(combat->room, (unsigned int)wx,
+                                     (unsigned int)wy)) {
+                continue;
+            }
+            cell = &combat->world->tiles[wy * (int)YT2_WORLD_TILES_X + wx];
+            if (!yt2_dialogue_grid_draws(
+                    party->x, party->y, party_mode, (unsigned int)wx,
+                    (unsigned int)wy,
+                    combat->world->maps[yt2_dialogue_grid_map_index(
+                                             (unsigned int)wx,
+                                             (unsigned int)wy)]
+                        .type)) {
+                continue;
+            }
+            picid = yt2_dialogue_grid_terrain_pic(cell->terrain);
+            pic = picid != 0u
+                      ? yt2_picture_data(combat->pictures, 9u, picid)
+                      : NULL;
+            if (pic != NULL) {
+                (void)yt2_surface_blit(surface, origin_x + (int)cx * 8,
+                                       origin_y + (int)cy * 8, pic,
+                                       group->width, group->height);
+            }
+            picid = yt2_dialogue_grid_object_pic(cell->object);
+            pic = picid != 0u
+                      ? yt2_picture_data(combat->pictures, 9u, picid)
+                      : NULL;
+            if (pic != NULL) {
+                (void)yt2_surface_blit_transparent(
+                    surface, origin_x + (int)cx * 8,
+                    origin_y + (int)cy * 8, pic, group->width,
+                    group->height, 0xFFu);
+            }
+        }
+    }
+    arrow = (party->facing & 0x8000u) != 0u
+                ? 0u
+                : (party->facing & 0x4000u) != 0u
+                      ? 2u
+                      : (party->facing & 0x1000u) != 0u
+                            ? 1u
+                            : 3u;
+    tile = yt2_picture_data(combat->pictures, 9u, arrow);
+    if (tile != NULL) {
+        (void)yt2_surface_blit_transparent(surface, 116, 72, tile,
+                                           group->width, group->height,
+                                           0xFFu);
+    }
+}
+
+/*
+ * Transport-info modal (fn_19299 wait loop + sub_19831 dest pick):
+ * ESC closes; a left click picks a destination cell on the
+ * linguistics-sized map grid (dims by party mean navigation).
+ * Visited/enemy/door cells buzz (door 6/7 also paint the illusion
+ * receipt); a legal cell travels (counter++, relocate).
+ */
+static int combat_transport_info_click(yt2_combat *combat, int x, int y,
+                                       int right,
+                                       yt2_room_present_fn present,
+                                       void *context)
+{
+    yt2_party *party = combat->room->party;
+    unsigned int dim_x;
+    unsigned int dim_y;
+    int origin_x;
+    int origin_y;
+    int cell_x;
+    int cell_y;
+    int dest_x;
+    int dest_y;
+    yt2_character *member;
+    unsigned int slot;
+
+    if (right || combat->member_page_member == 0u ||
+        combat->member_page_member > 4u) {
+        return YT2_STATUS_OK;
+    }
+    slot = party->assigned[combat->member_page_member - 1u];
+    if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return YT2_STATUS_OK;
+    }
+    member = &party->roster[slot - 1u];
+    combat_transport_grid_dims(party, &dim_x, &dim_y, &origin_x, &origin_y);
+    if (x < origin_x || y < origin_y) {
+        return YT2_STATUS_OK;
+    }
+    cell_x = ((x - origin_x) >> 3) + 1;
+    cell_y = ((y - origin_y) >> 3) + 1;
+    if (cell_x < 1 || cell_y < 1 || (unsigned int)cell_x > dim_x ||
+        (unsigned int)cell_y > dim_y) {
+        return YT2_STATUS_OK;
+    }
+    dest_x = (int)party->x - (int)((dim_x - 1u) >> 1) + (cell_x - 1);
+    dest_y = (int)party->y - (int)((dim_y - 1u) >> 1) + (cell_y - 1);
+    if (dest_x < 0 || dest_y < 0 ||
+        !yt2_room_visited_at(combat->room, (unsigned int)dest_x,
+                             (unsigned int)dest_y)) {
+        combat_sfx(combat, 3u);
+        return yt2_combat_repaint(combat, present, context);
+    }
+    {
+        unsigned int door_code = yt2_room_door_check(
+            combat->room, (unsigned int)dest_x, (unsigned int)dest_y, NULL);
+
+        if (door_code == 6u || door_code == 7u) {
+            chest_set_side_panel(combat, "THAT IS AN",
+                                 CHEST_SIDE_PANEL_COLOR, "ILLUSION.",
+                                 CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+            combat_sfx(combat, 3u);
+            return yt2_combat_repaint(combat, present, context);
+        }
+    }
+    if (yt2_room_tile_blocked(combat->room, dest_x, dest_y, 1)) {
+        combat_sfx(combat, 3u);
+        return yt2_combat_repaint(combat, present, context);
+    }
+    party->x = (uint16_t)dest_x;
+    party->y = (uint16_t)dest_y;
+    member->transport[combat->transport_info_index]++;
+    combat->transport_info_open = 0;
+    yt2_room_relocate(combat->room);
+    /* loc_19544 modal tail: fn_10BF6 relocate pairs fn_1203A. */
+    yt2_room_probe_neighbours(combat->room);
+    combat_dialogue_save_party(combat);
+    return yt2_combat_repaint(combat, present, context);
+}
+
+static int combat_transport_info_close(yt2_combat *combat,
+                                       yt2_room_present_fn present,
+                                       void *context)
+{
+    combat->transport_info_open = 0;
+    return yt2_combat_repaint(combat, present, context);
+}
+
+static int combat_stairs_attempt(yt2_combat *combat, unsigned int found,
+                                 int *paint)
+{
+    yt2_party *party = combat->room->party;
+
+    if (yt2_party_quest_test(party, 105u) ||
+        yt2_party_quest_test(party, 106u) ||
+        yt2_party_quest_test(party, 107u)) {
+        chest_set_side_panel(combat, "YOU ARE NOT", CHEST_SIDE_PANEL_COLOR,
+                             "YET READY!", CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+        *paint = 1;
+        return YT2_STATUS_OK;
+    }
+    combat->chest_v5560 = found == 2u ? 0x6ED6u : 0x6EEEu;
+    chest_bump_view(combat, 0);
+    combat->stairs_show = 1;
+    combat->stairs_card = 0u;
+    *paint = 1;
+    return YT2_STATUS_OK;
 }
 
 /* SPACE search without the present (shared by the key and the
@@ -9164,13 +10037,20 @@ static int chest_search_action(yt2_combat *combat, int *paint)
         return YT2_STATUS_OK;
     }
     if ((w1 & 0x8000u) == 0u) {
+        if ((w1 & 0x2000u) != 0u && combat->world != NULL &&
+            combat->room->party != NULL) {
+            /* loc_0049A: transfer (fn_0A4B6). */
+            return combat_transfer_attempt(combat, w2, paint);
+        }
         if ((w1 & 0x1000u) != 0u && combat->world != NULL &&
             combat->room->party != NULL &&
             combat_dialogue_try_open(combat, w2, paint)) {
             return YT2_STATUS_OK;
         }
-        /* Transfers/stairs (0x2000/0x400): deferred, silent like a
-           door search. */
+        if ((w1 & 0x0400u) != 0u && w2 == 1u && combat->room->party != NULL) {
+            /* loc_0054B: stairs to the credits interlude. */
+            return combat_stairs_attempt(combat, found, paint);
+        }
         return YT2_STATUS_OK;
     }
     if (chest_load(combat, w2) != YT2_STATUS_OK) {
@@ -9203,6 +10083,65 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
             return combat_sheet_close(combat, present, context);
         }
         return YT2_STATUS_OK;
+    }
+    if (combat->stairs_show) {
+        /* Credits interlude (fn_01488): any key advances a card;
+           ESC or the last card exits to DOS (tool_play drains). */
+        const char *const *lines = NULL;
+        unsigned int count = 0u;
+
+        combat->stairs_card++;
+        if (ascii == 0x1Bu ||
+            !yt2_dialogue_stair_card(combat->stairs_card, &lines, &count)) {
+            combat->stairs_show = 0;
+            combat->exit_pending = 1;
+            combat_dialogue_save_party(combat);
+        }
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (combat->transfer_open) {
+        /* Password editor (fn_0A834 mode 0x2000 input leg). */
+        if (ascii == 0x1Bu) {
+            combat->transfer_open = 0;
+            combat->transfer_pending_id = 0u;
+            combat->transfer_dialog = 0u;
+            combat->transfer_len = 0u;
+            combat->transfer_text[0] = '\0';
+            return yt2_combat_repaint(combat, present, context);
+        }
+        if (ascii == 0x0Du) {
+            return combat_transfer_submit(combat, present, context);
+        }
+        if (ascii == 0x08u) {
+            if (combat->transfer_len == 0u) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            combat->transfer_len--;
+            combat->transfer_text[combat->transfer_len] = '\0';
+            return yt2_combat_repaint(combat, present, context);
+        }
+        if (ascii >= 0x20u && ascii <= 0x7Fu) {
+            if (combat->transfer_len >= 12u) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            combat->transfer_text[combat->transfer_len++] = (char)ascii;
+            combat->transfer_text[combat->transfer_len] = '\0';
+            return yt2_combat_repaint(combat, present, context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (combat->transport_info_open) {
+        /* fn_19299 wait loop: ESC dismisses, other keys ignored. */
+        if (ascii == 0x1Bu) {
+            return combat_transport_info_close(combat, present, context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_picker_open && ascii == 0x1Bu) {
+        /* fn_0A834 picker ESC cancels in every context. */
+        return combat_dialogue_picker_cancel(combat, present, context);
     }
     if (combat->cast_open) {
         /* The cast menu owns input (fn_0DE48 loop). */
@@ -9853,6 +10792,54 @@ static int chest_explore_click(yt2_combat *combat, int x, int y, int right,
                                   cell <= 2u ? 0u : cell - 2u,
                                   present, context, 0);
     }
+    if (hit == 4u) {
+        /* Compass/message link (loc_004FB -> fn_19299): only live
+           while the transports page latched f5062 0x1000. */
+        unsigned int row;
+        unsigned int index = 0u;
+        int remaining;
+        yt2_character *member;
+
+        /* fn_19299's silent exits (gate off, no such row, spent or
+           scene-gated ride) retf with no repaint: the transports
+           page stays latched on screen.  The click entry cleared
+           member_page; restore it on these exits so the session
+           layer's post-click repaint does not wipe the page. */
+        if ((room->f5062 & 0x1000u) == 0u) {
+            combat->member_page = 1;
+            return YT2_STATUS_OK;
+        }
+        row = chest_hit(chest_message_rows, 5u, x, y);
+        if (row < 2u || row > 5u || combat->member_page_member == 0u ||
+            combat->member_page_member > 4u) {
+            combat->member_page = 1;
+            return YT2_STATUS_OK;
+        }
+        {
+            unsigned int slot =
+                room->party->assigned[combat->member_page_member - 1u];
+
+            if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+                combat->member_page = 1;
+                return YT2_STATUS_OK;
+            }
+            member = &room->party->roster[slot - 1u];
+        }
+        if (yt2_dialogue_transport_row(member->icon_sel, row, &index) < 0) {
+            combat->member_page = 1;
+            return YT2_STATUS_OK;
+        }
+        remaining = yt2_dialogue_transport_remaining(
+            index, member->transport[index], room->shade_scene);
+        if (remaining < 0) {
+            combat->member_page = 1;
+            return YT2_STATUS_OK;
+        }
+        (void)remaining;
+        combat->transport_info_open = 1;
+        combat->transport_info_index = index;
+        return yt2_combat_repaint(combat, present, context);
+    }
     return YT2_STATUS_ERROR;
 }
 
@@ -9934,6 +10921,14 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
     combat->member_page = 0;
     if (combat->sheet_open != 0u) {
         return combat_sheet_click(combat, x, y, right, present, context);
+    }
+    if (combat->stairs_show || combat->transfer_open) {
+        /* Interlude/password poll keys only (fn_0D29A/sub_0160C). */
+        return YT2_STATUS_OK;
+    }
+    if (combat->transport_info_open) {
+        return combat_transport_info_click(combat, x, y, right, present,
+                                           context);
     }
     if (combat->cast_cursor_armed && !combat->cast_open) {
         return combat_cursor_click(combat, x, y, right, present, context);
