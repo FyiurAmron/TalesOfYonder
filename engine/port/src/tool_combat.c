@@ -109,7 +109,7 @@ static void tool_render_bytes(yt2_room *room, const uint8_t *dgroup,
     room->sky = (uint16_t)((int)tool_read16(dgroup + 0x9581) -
                            room->sky_step);
     room->sky_left = tool_read16(dgroup + 0x95E5);
-    room->r9469 = tool_read16(dgroup + 0x9469);
+    room->party->transfer_flags = tool_read16(dgroup + 0x9469);
     room->shade_scene = tool_read16(dgroup + 0x94F1);
     /* sub_100F3 writes the DAC, then wraps v_506A, so the live
        D0-DF phase lags the counter by one. */
@@ -405,7 +405,7 @@ static void tool_render_text(yt2_combat *combat, const char *path)
         } else if (strcmp(name, "sky_left") == 0) {
             room->sky_left = (uint16_t)value;
         } else if (strcmp(name, "r9469") == 0) {
-            room->r9469 = (uint16_t)value;
+            room->party->transfer_flags = (uint16_t)value;
         } else if (strcmp(name, "rotation_phase") == 0) {
             room->rotation_phase = (unsigned int)value;
         } else if (strcmp(name, "speed_left") == 0) {

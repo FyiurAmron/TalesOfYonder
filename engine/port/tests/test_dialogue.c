@@ -1,0 +1,887 @@
+#include "test.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "yt2/dialogue.h"
+#include "yt2/text.h"
+#include "yt2/endian.h"
+
+/* Governor (NPC 1) keyword records, transcribed from WORLD.DAT file 15
+   (header: pic 185, 15 keywords at block 1, 90 text lines at block 1,
+   portrait quest word 13).  Field order matches yt2_dialogue_keyword. */
+static const yt2_dialogue_keyword governor_keywords[15] = {
+    {"HELLO       ", 0x0000, 0x0000, 0, 8, 0x0000, 0x0000, 0x88C0, 0x0000,
+     0x0000, 0x0000, {-13, 0, 0, 0, 0, 0}, {13, 0, 0, 0, 0, 0}},
+    {"HELLO-2     ", 0x0000, 0x0000, 272, 2, 0x0000, 0x0000, 0x88E7, 0x0000,
+     0x0000, 0x0000, {13, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"BLACKWING   ", 0x0000, 0x0000, 340, 8, 0x8000, 0x0000, 0x6000, 0x0000,
+     0x8000, 0x0000, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"NUORE       ", 0x0000, 0x0000, 612, 8, 0x4000, 0x0000, 0x0000, 0x0000,
+     0x4000, 0x0000, {-147, 0, 0, 0, 0, 0}, {94, 0, 0, 0, 0, 0}},
+    {"BATS        ", 0x0000, 0x0000, 884, 7, 0x2000, 0x0000, 0x0000, 0x0000,
+     0x2000, 0x0000, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"PORT HOPE   ", 0x0000, 0x0000, 1122, 6, 0x0800, 0x0000, 0x0400, 0x0000,
+     0x0800, 0x0000, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"NEED HELP   ", 0x0000, 0x0000, 1326, 8, 0x0400, 0x0000, 0x0000, 0x0000,
+     0x0400, 0x0000, {-147, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"KEY         ", 0x1020, 0x014D, 1598, 3, 0x0040, 0x0000, 0x0100, 0x0000,
+     0xFFFF, 0x0000, {24, -15, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"DONE        ", 0x0016, 0x0000, 1700, 2, 0x0100, 0x0000, 0x0040, 0x0000,
+     0x0100, 0x0000, {0, 0, 0, 0, 0, 0}, {15, 0, 0, 0, 0, 0}},
+    {"ISLAND      ", 0x0000, 0x0000, 1768, 7, 0x0020, 0x0000, 0x0010, 0x0000,
+     0x0020, 0x0000, {69, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"EXPLORE     ", 0x0000, 0x0000, 2006, 7, 0x0010, 0x0000, 0x0000, 0x0000,
+     0x0010, 0x0000, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"GNOMES      ", 0x0000, 0x0000, 2244, 9, 0x0004, 0x0000, 0x0000, 0x0000,
+     0x0004, 0x0000, {41, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"ELVES       ", 0x0000, 0x0000, 2550, 8, 0x0002, 0x0000, 0x0000, 0x0000,
+     0x0002, 0x0000, {72, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"HALFLINGS   ", 0x0000, 0x0000, 2822, 5, 0x0001, 0x0000, 0x0000, 0x0000,
+     0x0001, 0x0000, {83, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+    {"BYE         ", 0x0001, 0x0000, 2992, 2, 0x0080, 0x0000, 0x0000, 0x0000,
+     0xFFFF, 0xFFFF, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}},
+};
+
+static void plant_keyword(uint8_t *bytes, unsigned int index,
+                          const yt2_dialogue_keyword *keyword)
+{
+    uint8_t *record = bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                      (1u + index) * YT2_WORLD_DIALOGUE_KEYWORD_SIZE;
+    uint16_t words[22];
+
+    memcpy(record, keyword->name, YT2_DIALOGUE_NAME_LENGTH);
+    words[0] = keyword->flags;
+    words[1] = keyword->type;
+    words[2] = keyword->text_start;
+    words[3] = keyword->text_count;
+    words[4] = keyword->require_a;
+    words[5] = keyword->require_b;
+    words[6] = keyword->set_a;
+    words[7] = keyword->set_b;
+    words[8] = keyword->clear_a;
+    words[9] = keyword->clear_b;
+    for (unsigned int i = 0u; i < 6u; i++) {
+        words[10u + i] = (uint16_t)keyword->require_flags[i];
+        words[16u + i] = (uint16_t)keyword->effects[i];
+    }
+    for (unsigned int i = 0u; i < 22u; i++) {
+        yt2_write_u16(record + 14u + i * 2u, words[i]);
+    }
+}
+
+
+static void plant_header(uint8_t *bytes, unsigned int npc, uint16_t pic,
+                         uint16_t kw_count, uint16_t kw_start,
+                         uint16_t grant_flag, uint16_t grant_offset,
+                         uint16_t grant_amount, uint16_t skill_word)
+{
+    uint8_t *header = bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
+                      npc * YT2_WORLD_DIALOGUE_HEADER_SIZE;
+
+    yt2_write_u16(header + 0x00u, pic);
+    yt2_write_u16(header + 0x04u, kw_count);
+    yt2_write_u16(header + 0x08u, kw_start);
+    yt2_write_u16(header + 0x0Au, 1u);
+    yt2_write_u16(header + 0x12u, grant_flag);
+    yt2_write_u16(header + 0x14u, grant_offset);
+    yt2_write_u16(header + 0x16u, grant_amount);
+    yt2_write_u16(header + 0x1Au, skill_word);
+}
+
+static void plant_record(uint8_t *bytes, unsigned int start,
+                         unsigned int index, const char *name,
+                         uint16_t flags, uint16_t type,
+                         uint16_t require_a)
+{
+    uint8_t *record = bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                      (start + index) * YT2_WORLD_DIALOGUE_KEYWORD_SIZE;
+    yt2_dialogue_keyword keyword;
+
+    memset(&keyword, 0, sizeof(keyword));
+    memcpy(keyword.name, name, strlen(name));
+    keyword.flags = flags;
+    keyword.type = type;
+    keyword.text_start = (uint16_t)(index * 34u);
+    keyword.text_count = 1u;
+    /* B1 sub_0B8DE: zero-require records never list; fixtures seed
+       flags_a 0x8000 from the opening record and topics default
+       to requiring it (explicit require_a still wins). */
+    keyword.require_a =
+        require_a != 0u ? require_a : (index > 1u ? 0x8000u : 0u);
+    plant_keyword(bytes, start + index - 2u, &keyword);
+    (void)record;
+}
+
+static uint8_t *plant_world(size_t *size_out)
+{
+    size_t size = 0x180000u;
+    uint8_t *bytes = calloc(1, size);
+    uint8_t *header;
+    static const char *const lines[2] = {
+        "AS YOU APPROACH, YOU CAN SEE THAT",
+        "THE GOVERNOR IS VERY CONCERNED",
+    };
+
+    if (bytes == NULL) {
+        return NULL;
+    }
+    header = bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET + 40u;
+    yt2_write_u16(header + 0x00u, 185u);
+    yt2_write_u16(header + 0x02u, 0u);
+    yt2_write_u16(header + 0x04u, 15u);
+    yt2_write_u16(header + 0x06u, 90u);
+    yt2_write_u16(header + 0x08u, 1u);
+    yt2_write_u16(header + 0x0Au, 1u);
+    yt2_write_u16(header + 0x0Cu, 13u);
+    for (unsigned int i = 0u; i < 15u; i++) {
+        plant_keyword(bytes, i, &governor_keywords[i]);
+    }
+    for (unsigned int i = 0u; i < 2u; i++) {
+        uint8_t *line = bytes + YT2_WORLD_DIALOGUE_TEXT_OFFSET +
+                        (1u + i) * YT2_WORLD_DIALOGUE_TEXT_SIZE;
+
+        memcpy(line, lines[i], strlen(lines[i]));
+    }
+    /* HELLO-2's opening line (byte offset 272 = line 8). */
+    memcpy(bytes + YT2_WORLD_DIALOGUE_TEXT_OFFSET +
+               (1u + 8u) * YT2_WORLD_DIALOGUE_TEXT_SIZE,
+           lines[0], strlen(lines[0]));
+    *size_out = size;
+    return bytes;
+}
+
+static int rect_has_color(const yt2_surface *surface, int x, int y,
+                          unsigned int width, unsigned int height,
+                          uint8_t color)
+{
+    for (unsigned int row = 0u; row < height; row++) {
+        for (unsigned int col = 0u; col < width; col++) {
+            if (surface->pixels[(size_t)(y + (int)row) * surface->stride +
+                                (size_t)(x + (int)col)] == color) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int test_dialogue(void)
+{
+    size_t size = 0u;
+    uint8_t *bytes = plant_world(&size);
+    yt2_party party;
+    yt2_dialogue dialogue;
+    yt2_dialogue_keyword keyword;
+    char lines[2][35];
+
+    CHECK(bytes != NULL);
+    if (bytes == NULL) {
+        return 0;
+    }
+    memset(&party, 0, sizeof(party));
+
+    /* Quest bank words and bits. */
+    CHECK(!yt2_party_quest_test(&party, 13u));
+    yt2_party_quest_set(&party, 13u);
+    yt2_party_quest_set(&party, 183u);
+    CHECK(yt2_party_quest_test(&party, 13u));
+    CHECK(yt2_party_quest_test(&party, 183u));
+    CHECK(!yt2_party_quest_test(&party, 12u));
+    yt2_party_quest_clear(&party, 13u);
+    CHECK(!yt2_party_quest_test(&party, 13u));
+    yt2_party_quest_clear(&party, 183u);
+
+    /* Open: record 1 applies (BA6 0x88C0, quest 13), menu as B1. */
+    CHECK(yt2_dialogue_open(bytes, size, &party, 1u, &dialogue) ==
+          YT2_STATUS_OK);
+    CHECK(dialogue.current == 1u);
+    CHECK(dialogue.state == YT2_DIALOGUE_OPENING);
+    CHECK(dialogue.portrait == 185u);
+    CHECK(dialogue.flags_a == 0x88C0u);
+    CHECK(yt2_party_quest_test(&party, 13u));
+    /* B1 sub_0B8DE: HELLO/HELLO-2 (zero require) never list. */
+    CHECK(dialogue.visible_count == 3u);
+    CHECK(dialogue.visible[0] == 3u);
+    CHECK(dialogue.visible[1] == 6u);
+    CHECK(dialogue.visible[2] == 15u);
+
+    /* Keyword and text reads. */
+    CHECK(yt2_dialogue_keyword_at(bytes, size, &dialogue, 8u, &keyword) ==
+          YT2_STATUS_OK);
+    CHECK(keyword.flags == 0x1020u);
+    CHECK(keyword.type == 0x014Du);
+    CHECK(keyword.require_flags[0] == 24);
+    CHECK(keyword.require_flags[1] == -15);
+    CHECK(yt2_dialogue_keyword_at(bytes, size, &dialogue, 16u, &keyword) ==
+          YT2_STATUS_ERROR);
+    CHECK(yt2_dialogue_text_lines(bytes, size, &dialogue, 0u, 2u, lines) ==
+          2u);
+    CHECK(strcmp(lines[0], "AS YOU APPROACH, YOU CAN SEE THAT") == 0);
+    CHECK(strcmp(lines[1], "THE GOVERNOR IS VERY CONCERNED") == 0);
+
+    /* BLACKWING (visible 1): BA6 0x68C0, NUORE/BATS appear. */
+    yt2_dialogue_advance(&dialogue);
+    CHECK(dialogue.state == YT2_DIALOGUE_MENU);
+    CHECK(yt2_dialogue_select(bytes, size, &party, &dialogue, 1u, 1, NULL) ==
+          YT2_STATUS_OK);
+    CHECK(dialogue.current == 3u);
+    CHECK(dialogue.flags_a == 0x68C0u);
+    CHECK(dialogue.visible_count == 4u);
+    CHECK(dialogue.visible[0] == 4u);
+    CHECK(dialogue.visible[1] == 5u);
+
+    /* NUORE (visible 1): quest 94 set, BA6 0x28C0. */
+    CHECK(yt2_dialogue_select(bytes, size, &party, &dialogue, 1u, 1, NULL) ==
+          YT2_STATUS_OK);
+    CHECK(dialogue.current == 4u);
+    CHECK(dialogue.flags_a == 0x28C0u);
+    CHECK(yt2_party_quest_test(&party, 94u));
+    CHECK(dialogue.visible_count == 3u);
+
+    /* BYE (visible 3): flag 1 waits for close; BA6 cleared. */
+    CHECK(yt2_dialogue_select(bytes, size, &party, &dialogue, 3u, 1, NULL) ==
+          YT2_STATUS_OK);
+    CHECK(dialogue.current == 15u);
+    CHECK(dialogue.state == YT2_DIALOGUE_WAIT_CLOSE);
+    CHECK(dialogue.flags_a == 0u);
+
+    /* Out-of-range picks fail without state damage. */
+    CHECK(yt2_dialogue_select(bytes, size, &party, &dialogue, 9u, 1, NULL) ==
+          YT2_STATUS_ERROR);
+    CHECK(dialogue.current == 15u);
+
+    /* Reopen with quest 13 set: opening record is HELLO-2. */
+    CHECK(yt2_dialogue_open(bytes, size, &party, 1u, &dialogue) ==
+          YT2_STATUS_OK);
+    CHECK(dialogue.current == 2u);
+    CHECK(dialogue.flags_a == 0x88E7u);
+
+    /* Paint: frame, portrait, text; keywords hidden until advance. */
+    {
+        yt2_pictures pictures;
+        yt2_surface surface;
+        uint8_t *image = calloc(1, 300000u);
+
+        CHECK(image != NULL);
+        memset(&pictures, 0, sizeof(pictures));
+        pictures.bytes = image;
+        pictures.size = 300000u;
+        pictures.groups[1].width = 210u;
+        pictures.groups[1].height = 105u;
+        pictures.groups[1].count = 4u;
+        pictures.groups[7].width = 32u;
+        pictures.groups[7].height = 32u;
+        pictures.groups[7].count = 270u;
+        pictures.groups[7].offset = 100000u;
+        memset(image + pictures.groups[1].offset + 3u * 210u * 105u, 0x11,
+               210u * 105u);
+        memset(image + pictures.groups[7].offset + 185u * 32u * 32u, 0x22,
+               32u * 32u);
+        CHECK(yt2_surface_init(&surface, 320u, 200u) == YT2_STATUS_OK);
+        yt2_surface_clear(&surface, 0xAAu);
+        yt2_dialogue_paint(bytes, size, &pictures, &surface, &party,
+                           &dialogue);
+        CHECK(surface.pixels[23u * surface.stride + 15u] == 0x11u);
+        CHECK(surface.pixels[31u * surface.stride + 21u] == 0x22u);
+        CHECK(rect_has_color(&surface, 22, 67, 200, 12, 0x0Du));
+        CHECK(!rect_has_color(&surface, 58, 32, 84, 6, 0x8Au));
+        yt2_dialogue_advance(&dialogue);
+        yt2_dialogue_paint(bytes, size, &pictures, &surface, &party,
+                           &dialogue);
+        CHECK(rect_has_color(&surface, 58, 32, 84, 6, 0x8Au));
+        free(surface.pixels);
+        free(image);
+    }
+
+
+    /* Synthetic NPCs for the arm/tail tests. */
+    plant_header(bytes, 2u, 186u, 5u, 100u, 50u, 0x3Cu, 5u, 3u);
+    plant_record(bytes, 100u, 1u, "TRAIN", 0x0800u, 0x8000u, 0x1000u);
+    plant_record(bytes, 100u, 2u, "HEALED", 0u, 0u, 0x8000u);
+    plant_record(bytes, 100u, 3u, "WEAK", 0u, 1u, 0x0200u);
+    plant_record(bytes, 100u, 4u, "STAT", 0x0200u, 0u, 0u);
+    plant_record(bytes, 100u, 5u, "XP", 0x0400u, 0u, 0u);
+    plant_header(bytes, 3u, 187u, 2u, 300u, 60u, 0x1000u, 0u, 3u);
+    plant_record(bytes, 300u, 1u, "SKILL", 0x0800u, 0x0400u, 0x1000u);
+    plant_record(bytes, 300u, 2u, "AFTER", 0u, 0u, 0x8000u);
+
+    /* --- fn_0CB2A train arm (type 0x8000) + tail grants + recompute --- */
+    {
+        yt2_party party2;
+        yt2_dialogue_keyword kw;
+
+        memset(&party2, 0, sizeof(party2));
+        party2.assigned[0] = 1u;
+        party2.roster[0].status = 0x8000u;
+        party2.roster[0].current.combat.hit_points = 10u;
+        party2.roster[0].maximum.combat.hit_points = 20u;
+        party2.roster[0].current.attributes.strength = 50u;
+        party2.roster[0].maximum.attributes.strength = 50u;
+        party2.roster[0].level = 1u;
+
+        CHECK(yt2_dialogue_open(bytes, size, &party2, 2u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.current == 1u);
+        CHECK(dialogue.state == YT2_DIALOGUE_ARM_WAIT);
+        CHECK(dialogue.type_word == 0x8001u);
+        yt2_dialogue_finish_arm(bytes, size, &party2, &dialogue,
+                                &party2.roster[0]);
+        CHECK(dialogue.state == YT2_DIALOGUE_MENU);
+        CHECK(dialogue.flags_a == 0xD000u);
+        CHECK(dialogue.visible_count == 4u);
+        CHECK(dialogue.visible[0] == 1u);
+        CHECK(dialogue.visible[1] == 2u);
+        CHECK(dialogue.visible[2] == 4u);
+        CHECK(dialogue.visible[3] == 5u);
+
+        /* fn_195DA: only the type&1 record (WEAK) contributes. */
+        yt2_dialogue_recompute_flags(bytes, size, &dialogue,
+                                     &party2.roster[0]);
+        CHECK(dialogue.flags_a == 0x0200u);
+        CHECK(dialogue.flags_b == 0u);
+
+        /* Stat grant (pick STAT=visible 3 after restoring train flags). */
+        dialogue.flags_a = 0xD000u;
+        CHECK(yt2_dialogue_select(bytes, size, &party2, &dialogue, 3u, 1, NULL) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.current == 4u);
+        CHECK(yt2_dialogue_keyword_at(bytes, size, &dialogue, 4u, &kw) ==
+              YT2_STATUS_OK);
+        CHECK(yt2_dialogue_tail_grants(&party2, &dialogue, &kw) != 0);
+        CHECK(party2.roster[0].current.attributes.strength == 55u);
+        CHECK(party2.roster[0].maximum.attributes.strength == 55u);
+        CHECK(party2.roster[0].current.combat.carry_capacity == 550u);
+        CHECK(yt2_party_quest_test(&party2, 50u));
+        CHECK(dialogue.receipt_visible);
+        CHECK(strcmp(dialogue.receipt_title, "STRENGTH") == 0);
+        CHECK(strcmp(dialogue.receipt_line, "+5") == 0);
+        /* Once only. */
+        CHECK(yt2_dialogue_tail_grants(&party2, &dialogue, &kw) == 0);
+        CHECK(party2.roster[0].current.attributes.strength == 55u);
+
+        /* XP grant on NPC 3 (BCD amount 1000 at header +0x14). */
+        CHECK(yt2_dialogue_open(bytes, size, &party2, 3u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_ARM_WAIT);
+        yt2_dialogue_finish_arm(bytes, size, &party2, &dialogue,
+                                &party2.roster[0]);
+        /* Skill bit 3 clear: train topic unlocked (0x9000). */
+        CHECK(dialogue.flags_a == 0x9000u);
+        CHECK(dialogue.visible_count == 2u);
+        CHECK(dialogue.visible[0] == 1u);
+        CHECK(dialogue.visible[1] == 2u);
+        CHECK(yt2_dialogue_select(bytes, size, &party2, &dialogue, 2u, 1, NULL) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.current == 2u);
+        /* Grant XP manually via the XP record path: select AFTER has
+           no tail flags; drive the tail with a synthetic flag word. */
+        kw.flags = 0x0400u;
+        CHECK(yt2_dialogue_tail_grants(&party2, &dialogue, &kw) == 0);
+        CHECK(party2.roster[0].experience == 0x1000u);
+        CHECK(strcmp(dialogue.receipt_title, "EXPERIENCE:") == 0);
+        CHECK(strcmp(dialogue.receipt_line, "+1,000") == 0);
+        /* fn_0B4EE (byte0-first BCD compare): XP bytes 00 10 00 00
+           (=100,000) pass thresholds through level 9 (79,700) and
+           stop at level 10's 125,000, so ready is 10. */
+        CHECK(party2.roster[0].ready == 10u);
+
+        /* Skill known: topic stays locked. */
+        party2.roster[0].skill_flags[0] = 0x2000u; /* skill 3, B1 (f-1) encoding */
+        CHECK(yt2_dialogue_open(bytes, size, &party2, 3u, &dialogue) ==
+              YT2_STATUS_OK);
+        yt2_dialogue_finish_arm(bytes, size, &party2, &dialogue,
+                                &party2.roster[0]);
+        CHECK(dialogue.flags_a == 0x1000u);
+        CHECK(dialogue.visible_count == 1u);
+        CHECK(dialogue.visible[0] == 1u);
+    }
+
+    /* Pack-arm mode mapping (fn_0B195 0x100 -> 8, fn_0B25A 0x40 -> 4). */
+    {
+        yt2_dialogue_keyword probe;
+
+        memset(&probe, 0, sizeof(probe));
+        CHECK(yt2_dialogue_pack_mode(&probe) == 0u);
+        probe.flags = 0x0100u;
+        CHECK(yt2_dialogue_pack_mode(&probe) == 8u);
+        probe.flags = 0x0040u;
+        CHECK(yt2_dialogue_pack_mode(&probe) == 4u);
+        probe.flags = 0x0140u;
+        CHECK(yt2_dialogue_pack_mode(&probe) == 8u);
+        CHECK(yt2_dialogue_pack_mode(NULL) == 0u);
+    }
+
+    /* Buy conversion/purchase (fn_09CAC + fn_0B00F legs). */
+    {
+        yt2_party purse;
+        uint8_t qty[4];
+
+        CHECK(yt2_dialogue_buy_convert("12a3", 4u, qty));
+        CHECK(qty[0] == 0u && qty[1] == 0u && qty[2] == 0x01u &&
+              qty[3] == 0x23u);
+        CHECK(yt2_dialogue_buy_convert("7", 1u, qty));
+        CHECK(qty[3] == 0x07u && qty[2] == 0u);
+        CHECK(yt2_dialogue_buy_convert("123456789", 9u, qty));
+        CHECK(qty[0] == 0x23u && qty[3] == 0x89u);
+        CHECK(!yt2_dialogue_buy_convert("abc", 3u, qty));
+        CHECK(!yt2_dialogue_buy_convert("", 0u, qty));
+
+        memset(&purse, 0, sizeof(purse));
+        /* gold 250 BCD, ore 5 */
+        purse.gold[2] = 0x02u;
+        purse.gold[3] = 0x50u;
+        purse.ore[3] = 0x05u;
+        CHECK(yt2_dialogue_buy_convert("25", 2u, qty));
+        CHECK(yt2_dialogue_buy_purchase(&purse, 2u, qty));
+        CHECK(purse.ore[3] == 0x30u); /* 5 + 25 */
+        CHECK(purse.gold[2] == 0u && purse.gold[3] == 0u); /* 250 - 250 */
+        /* 1 more unaffordable at 0 gold; nuore path needs gold too. */
+        CHECK(yt2_dialogue_buy_convert("1", 1u, qty));
+        CHECK(!yt2_dialogue_buy_purchase(&purse, 1u, qty));
+        CHECK(purse.nuore[3] == 0u);
+    }
+
+    /* Riddle dispatch (fn_0A6BC): flag-0x80 non-BUY records enter the
+       answer editor; answers come from the BF98h table. */
+    {
+        yt2_party party3;
+
+        plant_header(bytes, 4u, 188u, 2u, 400u, 0u, 0u, 0u, 0u);
+        plant_record(bytes, 400u, 1u, "GIVE ANSWER ", 0x0082u, 1u, 0u);
+        plant_record(bytes, 400u, 2u, "DONE", 0x0001u, 0u, 0u);
+        memset(&party3, 0, sizeof(party3));
+        CHECK(yt2_dialogue_open(bytes, size, &party3, 4u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.current == 1u);
+        CHECK(dialogue.state == YT2_DIALOGUE_RIDDLE);
+        CHECK(strcmp(yt2_dialogue_riddle_answer(1u), "PENTAGON") == 0);
+        CHECK(strcmp(yt2_dialogue_riddle_answer(6u), "GAIN") == 0);
+        CHECK(strcmp(yt2_dialogue_riddle_answer(3u), "WHITE POTION") == 0);
+        CHECK(yt2_dialogue_riddle_answer(0u) == NULL);
+        CHECK(yt2_dialogue_riddle_answer(7u) == NULL);
+    }
+
+    /* Temple arm (fn_0C05A): price record then purchase legs. */
+    {
+        yt2_party party4;
+
+        plant_header(bytes, 5u, 190u, 4u, 500u, 0u, 0u, 0u, 0u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
+                          5u * YT2_WORLD_DIALOGUE_HEADER_SIZE + 0x18u,
+                      2u);
+        plant_record(bytes, 500u, 1u, "TEMPLE", 0x0800u, 0x8000u, 0x4000u);
+        plant_record(bytes, 500u, 2u, "HEALTH", 0u, 0x8000u, 0x4000u);
+        plant_record(bytes, 500u, 3u, "BUY HEAL", 0u, 0x0002u, 0x4000u);
+        plant_record(bytes, 500u, 4u, "DONE", 0x0001u, 0x0001u, 0x4000u);
+        memset(&party4, 0, sizeof(party4));
+        party4.assigned[0] = 1u;
+        party4.roster[0].status = 0x8000u;
+        party4.roster[0].current.combat.hit_points = 10u;
+        party4.roster[0].maximum.combat.hit_points = 20u;
+        party4.roster[0].level = 3u;
+        party4.gold[2] = 0x10u; /* 1000 BCD */
+        CHECK(yt2_dialogue_open(bytes, size, &party4, 5u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_ARM_WAIT);
+        yt2_dialogue_finish_arm(bytes, size, &party4, &dialogue,
+                                &party4.roster[0]);
+        CHECK(dialogue.flags_a == 0xD000u);
+        CHECK(yt2_dialogue_select(bytes, size, &party4, &dialogue, 2u, 1,
+                                  &party4.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.price_visible);
+        CHECK(dialogue.price_type == 0x8000u);
+        CHECK(dialogue.cost_bcd[2] == 0x01u &&
+              dialogue.cost_bcd[3] == 0x20u); /* 20*2*3 = 120 */
+        CHECK(strcmp(dialogue.price_line,
+                     "TO REPLENISH YOUR HEALTH POINTS.") == 0);
+        CHECK(yt2_dialogue_select(bytes, size, &party4, &dialogue, 3u, 1,
+                                  &party4.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.price_healed);
+        CHECK(party4.roster[0].current.combat.hit_points == 20u);
+        CHECK(party4.gold[2] == 0x08u && party4.gold[3] == 0x80u);
+        CHECK(yt2_dialogue_select(bytes, size, &party4, &dialogue, 4u, 1,
+                                  &party4.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_WAIT_CLOSE);
+    }
+
+    /* Transport price/purchase (fn_0C64F) and skill learn (fn_0BF67). */
+    {
+        yt2_party party5;
+
+
+        plant_header(bytes, 6u, 191u, 5u, 600u, 0u, 0u, 0u, 7u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
+                          6u * YT2_WORLD_DIALOGUE_HEADER_SIZE + 0x18u,
+                      2u);
+        plant_record(bytes, 600u, 1u, "BUY SKILL", 0x0800u, 0x0400u, 0x1000u);
+        plant_record(bytes, 600u, 2u, "LEARN", 0u, 0x0200u, 0u);
+        plant_record(bytes, 600u, 3u, "TAKE", 0u, 0x0002u, 0u);
+        plant_record(bytes, 600u, 4u, "PEGASUS", 0u, 0x8000u, 0u);
+        plant_record(bytes, 600u, 5u, "RIDE", 0u, 0x0002u, 0u);
+        memset(&party5, 0, sizeof(party5));
+        party5.assigned[0] = 1u;
+        party5.roster[0].level = 2u;
+        party5.gold[2] = 0x99u;
+        party5.gold[3] = 0x99u; /* 9999 BCD */
+       {
+            yt2_dialogue_keyword ride;
+
+            memset(&ride, 0, sizeof(ride));
+            ride.text_start = 0x8000u;
+            plant_keyword(bytes, 604u, &ride);
+        }
+        CHECK(yt2_dialogue_open(bytes, size, &party5, 6u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_ARM_WAIT);
+        /* any key: finish arm (type&400 eligibility: skill 7 unknown) */
+        yt2_dialogue_finish_arm(bytes, size, &party5, &dialogue,
+                                &party5.roster[0]);
+        CHECK(dialogue.state == YT2_DIALOGUE_MENU);
+        /* LEARN price record (type&0x200 of the skill arm): select it */
+        CHECK(yt2_dialogue_select(bytes, size, &party5, &dialogue, 2u, 1,
+                                  &party5.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.price_visible);
+        CHECK(strcmp(dialogue.price_line,
+                     "TO PURCHASE 2 BONUS POINTS.") == 0);
+        /* cost = 1000*2*level2 = 4000 */
+        CHECK(dialogue.cost_bcd[2] == 0x40u && dialogue.cost_bcd[3] == 0u);
+        /* TAKE purchase: gold paid now; the skill bit lands at
+           bonus-screen close (fn_17F4E after sub_0CD36). */
+        CHECK(yt2_dialogue_select(bytes, size, &party5, &dialogue, 3u, 1,
+                                  &party5.roster[0]) == YT2_STATUS_OK);
+        CHECK(party5.roster[0].skill_flags[0] == 0u);
+        CHECK(dialogue.bonus_skill_pending);
+        yt2_dialogue_bonus_copy_back(&dialogue, &party5.roster[0]);
+        CHECK(party5.roster[0].skill_flags[0] == 0x0200u); /* skill 7, B1 encoding */
+        CHECK(party5.gold[2] == 0x59u && party5.gold[3] == 0x99u);
+    }
+
+    /* Train arm (fn_0C1E9): price record, level purchase growth. */
+    {
+        yt2_party party6;
+
+        plant_header(bytes, 7u, 192u, 4u, 700u, 0u, 0u, 10u, 0u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
+                          7u * YT2_WORLD_DIALOGUE_HEADER_SIZE + 0x18u,
+                      2u);
+        plant_record(bytes, 700u, 1u, "TRAIN", 0x0800u, 0x4000u, 0x1000u);
+        plant_record(bytes, 700u, 2u, "PRICE", 0u, 0x0800u, 0x1000u);
+        plant_record(bytes, 700u, 3u, "BUY", 0u, 0x0002u, 0x1000u);
+        plant_record(bytes, 700u, 4u, "DONE", 0x0001u, 0x0001u, 0x1000u);
+        memset(&party6, 0, sizeof(party6));
+        party6.assigned[0] = 1u;
+        party6.roster[0].class_id = YT2_CLASS_FIGHTER;
+        party6.roster[0].level = 2u;
+        party6.roster[0].current.combat.hit_points = 5u;
+        party6.roster[0].maximum.combat.hit_points = 20u;
+        party6.roster[0].maximum.attributes.stamina = 40u;
+        party6.roster[0].maximum.attributes.intelligence = 20u;
+        party6.roster[0].maximum.attributes.charisma = 100u;
+        party6.roster[0].maximum.skills.survival = 10u;
+        party6.gold[2] = 0x99u;
+        party6.gold[3] = 0x99u;
+        CHECK(yt2_dialogue_open(bytes, size, &party6, 7u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_ARM_WAIT);
+        yt2_dialogue_finish_arm(bytes, size, &party6, &dialogue,
+                                &party6.roster[0]);
+        CHECK(dialogue.flags_a == 0x1000u);
+        CHECK(yt2_dialogue_select(bytes, size, &party6, &dialogue, 2u, 1,
+                                  &party6.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.price_visible);
+        CHECK(strcmp(dialogue.price_line, "TO TRAIN TO LEVEL 3.") == 0);
+        CHECK(dialogue.cost_bcd[2] == 0x04u && dialogue.cost_bcd[3] == 0u);
+        CHECK(yt2_dialogue_select(bytes, size, &party6, &dialogue, 3u, 1,
+                                  &party6.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_TRAIN_WAIT);
+        CHECK(dialogue.train_receipt_visible);
+        CHECK(party6.roster[0].level == 3u);
+        CHECK(party6.roster[0].maximum.combat.hit_points == 32u);
+        CHECK(party6.roster[0].current.combat.hit_points == 32u);
+        CHECK(party6.roster[0].maximum.attributes.stamina == 42u);
+        CHECK(party6.roster[0].maximum.skills.survival == 12u);
+        CHECK(party6.gold[2] == 0x95u && party6.gold[3] == 0x99u);
+        CHECK(dialogue.train_level == 3u);
+        CHECK(dialogue.train_max_hp == 32u);
+        CHECK(!dialogue.train_spells_visible);
+        CHECK(dialogue.bonus_points == 13u); /* 13% of CHA 100, cap 15 */
+    }
+
+    /* Challenge arm (fn_0BCB3): price record, success and fail legs. */
+    {
+        yt2_party party7;
+
+        plant_header(bytes, 8u, 193u, 5u, 800u, 0u, 136u, 70u, 1u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
+                          8u * YT2_WORLD_DIALOGUE_HEADER_SIZE + 0x18u,
+                      3u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
+                          8u * YT2_WORLD_DIALOGUE_HEADER_SIZE + 0x1Eu,
+                      0x10u); /* cost BCD 1000 */
+        plant_record(bytes, 800u, 1u, "HELLO", 0x0800u, 0x0800u, 0x1000u);
+        plant_record(bytes, 800u, 2u, "TRY CHALLENGE", 0u, 0x0400u, 0u);
+        plant_record(bytes, 800u, 3u, "ACCEPT OFFER", 0u, 0x0002u, 0u);
+        plant_record(bytes, 800u, 4u, "DECLINE OFFER", 0u, 0x0004u, 0u);
+        plant_record(bytes, 800u, 5u, "FINISHED", 0x0001u, 0u, 0u);
+
+        memset(&party7, 0, sizeof(party7));
+        party7.assigned[0] = 1u;
+        party7.roster[0].level = 5u;
+        party7.roster[0].maximum.combat.projectile_accuracy = 80u;
+        party7.gold[2] = 0x50u; /* 5000 BCD */
+        CHECK(yt2_dialogue_open(bytes, size, &party7, 8u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_ARM_WAIT);
+        yt2_dialogue_finish_arm(bytes, size, &party7, &dialogue,
+                                &party7.roster[0]);
+        CHECK(dialogue.flags_a == 0x9000u);
+        CHECK(yt2_dialogue_select(bytes, size, &party7, &dialogue, 2u, 1,
+                                  &party7.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.challenge_price_visible);
+        CHECK(strcmp(dialogue.price_line,
+                     "CHALLENGE OF PROJECTILE ACCURACY") == 0);
+        CHECK(yt2_dialogue_select(bytes, size, &party7, &dialogue, 3u, 1,
+                                  &party7.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_CHALLENGE_WAIT);
+        CHECK(dialogue.challenge_result == 1);
+        CHECK(dialogue.challenge_sfx == 7u);
+        CHECK(dialogue.challenge_reward == 3000u);
+        CHECK(party7.roster[0].skill_flags[0] == 0x8000u); /* skill 1, B1 encoding */
+        CHECK(party7.gold[2] == 0x70u && party7.gold[3] == 0u); /* 7000 */
+        yt2_dialogue_challenge_dismiss(bytes, size, &party7, &dialogue,
+                                       &party7.roster[0], 1);
+        CHECK(dialogue.current == 1u);
+        CHECK(dialogue.state == YT2_DIALOGUE_MENU);
+        CHECK(dialogue.flags_a == 0x1000u);
+
+        /* Fail leg: stat below threshold still pays the entry cost. */
+        party7.roster[0].maximum.combat.projectile_accuracy = 60u;
+        party7.roster[0].skill_flags[0] = 0u;
+        party7.gold[2] = 0x50u;
+        party7.gold[3] = 0u;
+        CHECK(yt2_dialogue_open(bytes, size, &party7, 8u, &dialogue) ==
+              YT2_STATUS_OK);
+        yt2_dialogue_finish_arm(bytes, size, &party7, &dialogue,
+                                &party7.roster[0]);
+        CHECK(yt2_dialogue_select(bytes, size, &party7, &dialogue, 2u, 1,
+                                  &party7.roster[0]) == YT2_STATUS_OK);
+        CHECK(yt2_dialogue_select(bytes, size, &party7, &dialogue, 3u, 1,
+                                  &party7.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.challenge_result == 2);
+        CHECK(dialogue.challenge_sfx == 3u);
+        CHECK(party7.roster[0].skill_flags[0] == 0u);
+        CHECK(party7.gold[2] == 0x40u && party7.gold[3] == 0u); /* 4000 */
+    }
+
+    /* Saved opener (fn_0B383): fit reuse, dead clears + buzz code. */
+    {
+        yt2_party party8;
+
+        memset(&party8, 0, sizeof(party8));
+        CHECK(yt2_dialogue_opener_saved(&party8) == 0);
+        party8.active[0] = 2u;
+        party8.roster[1].status = 0u;
+        CHECK(yt2_dialogue_opener_saved(&party8) == 2);
+        party8.roster[1].status = 0x1C40u;
+        CHECK(yt2_dialogue_opener_saved(&party8) == -1);
+        CHECK(party8.active[0] == 0u);
+        party8.active[0] = 99u;
+        CHECK(yt2_dialogue_opener_saved(&party8) == 0);
+        CHECK(yt2_dialogue_opener_saved(NULL) == 0);
+    }
+
+    /* Shop buy topic (fn_0AFBE object modal entry): BUY ARMOR-style
+       record (flags 0x8020) arms through fn_0CB2A, then menus with
+       the 0x8000 object flag for the combat-side stock modal. */
+    {
+        yt2_party party9;
+        yt2_dialogue_keyword kw;
+
+        plant_header(bytes, 9u, 194u, 3u, 900u, 0u, 0u, 0u, 0u);
+        plant_record(bytes, 900u, 1u, "HELLO", 0u, 0u, 0u);
+        plant_record(bytes, 900u, 2u, "BUY ARMOR", 0x8020u, 0x013Fu, 0u);
+        plant_record(bytes, 900u, 3u, "DONE", 0x0001u, 0u, 0u);
+        /* B1 sub_0B8DE: zero-require records never list; the opening
+           record seeds flags_a 0x8000 and the topics require it. */
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                          900u * YT2_WORLD_DIALOGUE_KEYWORD_SIZE + 0x1Au,
+                      0x8000u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                          901u * YT2_WORLD_DIALOGUE_KEYWORD_SIZE + 0x16u,
+                      0x8000u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                          902u * YT2_WORLD_DIALOGUE_KEYWORD_SIZE + 0x16u,
+                      0x8000u);
+        memset(&party9, 0, sizeof(party9));
+        party9.assigned[0] = 1u;
+        CHECK(yt2_dialogue_open(bytes, size, &party9, 9u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_OPENING);
+        yt2_dialogue_advance(&dialogue);
+        CHECK(yt2_dialogue_select(bytes, size, &party9, &dialogue, 1u, 1,
+                                  &party9.roster[0]) == YT2_STATUS_OK);
+        /* flags 0x8020: no fn_0CB2A arm (0x0800 clear) — picker and
+           object modal are combat-side post-select arms. */
+        CHECK(dialogue.state == YT2_DIALOGUE_MENU);
+        CHECK(yt2_dialogue_keyword_at(bytes, size, &dialogue,
+                                      dialogue.current, &kw) ==
+              YT2_STATUS_OK);
+        CHECK((kw.flags & 0x8000u) != 0u); /* object-arm predicate */
+        CHECK(kw.type == 0x013Fu);         /* shop stock record 319 */
+    }
+
+    /* F-key eligibility refresh + saved restore (loc_07EF3/loc_07F43)
+       and the type&3000&1000 transport-info entry. */
+    {
+        yt2_party party10;
+
+        plant_header(bytes, 10u, 195u, 3u, 1000u, 0u, 0u, 0u, 0u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_HEADER_OFFSET +
+                          10u * YT2_WORLD_DIALOGUE_HEADER_SIZE + 0x18u,
+                      2u);
+        plant_record(bytes, 1000u, 1u, "HELLO", 0x0800u, 0x8000u, 0u);
+        plant_record(bytes, 1000u, 2u, "HEALTH", 0u, 0x8000u, 0u);
+        plant_record(bytes, 1000u, 3u, "DONE", 0x0001u, 0x0001u, 0u);
+        /* Topics require a flags_a bit the eligibility arm seeds
+           (0x8000 in the finishing flags 0xD000 below). */
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                          1001u * YT2_WORLD_DIALOGUE_KEYWORD_SIZE + 0x16u,
+                      0x8000u);
+        yt2_write_u16(bytes + YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+                          1002u * YT2_WORLD_DIALOGUE_KEYWORD_SIZE + 0x16u,
+                      0x8000u);
+        memset(&party10, 0, sizeof(party10));
+        party10.assigned[0] = 1u;
+        party10.assigned[1] = 2u;
+        party10.roster[0].status = 0x8000u;
+        party10.roster[0].current.combat.hit_points = 10u;
+        party10.roster[0].maximum.combat.hit_points = 20u;
+        party10.roster[0].level = 2u;
+        CHECK(yt2_dialogue_open(bytes, size, &party10, 10u, &dialogue) ==
+              YT2_STATUS_OK);
+        CHECK(dialogue.state == YT2_DIALOGUE_ARM_WAIT);
+        yt2_dialogue_finish_arm(bytes, size, &party10, &dialogue,
+                                &party10.roster[0]);
+        CHECK(dialogue.flags_a == 0xD000u);
+        CHECK(yt2_dialogue_select(bytes, size, &party10, &dialogue, 1u, 1,
+                                  &party10.roster[0]) == YT2_STATUS_OK);
+        CHECK(dialogue.current == 2u);
+        /* Refresh for the healthy second member: train eligibility
+           recomputes BA6 clean (hits==0 -> 0x0200), then restore
+           returns the paint to the saved record without re-apply. */
+        yt2_dialogue_refresh_eligibility(&dialogue, &party10.roster[1]);
+        CHECK(dialogue.flags_a == 0x0200u);
+        yt2_dialogue_restore_saved(bytes, size, &party10, &dialogue);
+        CHECK(dialogue.current == 1u);
+        CHECK(dialogue.state == YT2_DIALOGUE_MENU);
+        CHECK(dialogue.flags_a == 0x0200u);
+
+    }
+
+    /* Speaker tiers (fn_0CBFD) + translator saved + bank faces. */
+    {
+        yt2_party party11;
+        yt2_dialogue probe;
+        unsigned int bank = 9u;
+        unsigned int zeros = 9u;
+
+        memset(&party11, 0, sizeof(party11));
+        memset(&probe, 0, sizeof(probe));
+        probe.translator_slot = 1u;
+        probe.speaker = 2u;
+        party11.roster[0].current.skills.linguistics = 60u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 1u && zeros == 0u);
+        party11.roster[0].current.skills.linguistics = 65u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 1u && zeros == 1u);
+        party11.roster[0].current.skills.linguistics = 72u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 1u && zeros == 2u);
+        party11.roster[0].current.skills.linguistics = 77u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 1u && zeros == 4u);
+        party11.roster[0].current.skills.linguistics = 80u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 0u && zeros == 5u);
+        probe.speaker = 6u;
+        party11.roster[0].current.skills.linguistics = 76u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 3u && zeros == 1u);
+        probe.speaker = 4u;
+        party11.roster[0].current.skills.linguistics = 106u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 0u && zeros == 5u);
+        probe.speaker = 0u;
+        yt2_dialogue_tier(&party11, &probe, &bank, &zeros);
+        CHECK(bank == 0u && zeros == 5u);
+
+        /* Saved translator (active[3]) fit/dead. */
+        CHECK(yt2_dialogue_translator_saved(&party11) == 0);
+        party11.active[3] = 1u;
+        CHECK(yt2_dialogue_translator_saved(&party11) == 1);
+        party11.roster[0].status = 0x1C40u;
+        CHECK(yt2_dialogue_translator_saved(&party11) == -1);
+        CHECK(party11.active[3] == 0u);
+
+        /* Bank faces: 'A' row 0 differs (bank0 0x20, bank1 blank,
+           bank3 0x70). */
+        {
+            yt2_surface surface;
+
+            CHECK(yt2_surface_init(&surface, 320u, 200u) == YT2_STATUS_OK);
+            yt2_surface_clear(&surface, 0xAAu);
+            yt2_text_draw_bank(&surface, 0, 0, "A", 0x55u, 0u);
+            CHECK(surface.pixels[2] == 0x55u);
+            yt2_surface_clear(&surface, 0xAAu);
+            yt2_text_draw_bank(&surface, 0, 0, "A", 0x55u, 1u);
+            CHECK(surface.pixels[2] == 0xAAu);
+            yt2_surface_clear(&surface, 0xAAu);
+            yt2_text_draw_bank(&surface, 0, 0, "A", 0x55u, 3u);
+            CHECK(surface.pixels[1] == 0x55u);
+            free(surface.pixels);
+        }
+    }
+
+    /* Bonus spend rules (fn_09484 loc_09598). */
+    {
+        yt2_party party12;
+        yt2_dialogue dlg;
+
+        memset(&party12, 0, sizeof(party12));
+        memset(&dlg, 0, sizeof(dlg));
+        party12.roster[0].current.attributes.strength = 50u;
+        party12.roster[0].maximum.attributes.strength = 60u;
+        party12.roster[0].current.skills.survival = 10u;
+        party12.roster[0].maximum.skills.survival = 20u;
+        dlg.bonus_points = 5u;
+        CHECK(yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 4u, 1));
+        CHECK(party12.roster[0].current.attributes.strength == 51u);
+        CHECK(dlg.bonus_points == 4u);
+        CHECK(yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 4u, -1));
+        CHECK(party12.roster[0].current.attributes.strength == 50u);
+        CHECK(dlg.bonus_points == 5u);
+        /* Refund blocked at max. */
+        party12.roster[0].current.attributes.strength = 60u;
+        CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 4u, -1));
+        /* Spend blocked at cap 999 and at empty pool. */
+        party12.roster[0].current.skills.survival = 999u;
+        CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 10u, 1));
+        dlg.bonus_points = 0u;
+        party12.roster[0].current.attributes.strength = 50u;
+        CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 4u, 1));
+        /* Out-of-range ids fail. */
+        dlg.bonus_points = 3u;
+        CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 3u, 1));
+        CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 23u, 1));
+        CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 0u, -1));
+    }
+
+    /* Bad NPC ids fail cleanly. */
+    CHECK(yt2_dialogue_open(bytes, size, &party, 4000u, &dialogue) ==
+          YT2_STATUS_ERROR);
+
+    free(bytes);
+    return 0;
+}

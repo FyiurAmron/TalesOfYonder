@@ -1570,6 +1570,43 @@ static void session_key(play_state *state, const yt2_input_event *event,
             session_drain_sfx(state);
             return;
         }
+        if (state->have_combat && state->combat.dialogue_open &&
+            !state->combat.dialogue_object) {
+            /* The dialogue modal owns input (fn_07C4A loop: digits
+               1-9, ESC, editor keys ENTER/backspace/printables);
+               explore verbs (D menu, walk arrows, item keys)
+               re-poll silently underneath it.  F1-F4 (ascii 0)
+               fall through to the member-key branch below. */
+            if (event->scancode == PLAY_SCAN_UP ||
+                event->scancode == PLAY_SCAN_DOWN ||
+                event->scancode == PLAY_SCAN_LEFT ||
+                event->scancode == PLAY_SCAN_RIGHT) {
+                session_drain_sfx(state);
+                return;
+            }
+            ascii = session_ascii(event);
+            if (ascii != 0u) {
+                if (yt2_combat_key(&state->combat, ascii,
+                                   explore_present,
+                                   state) == YT2_STATUS_OK) {
+                    explore_flush_save(state);
+                }
+                session_drain_sfx(state);
+                return;
+            }
+        }
+        if (state->have_combat && state->combat.dialogue_picker_open &&
+            session_ascii(event) == 0x1Bu) {
+            /* Picker ESC cancels (fn_0A834 dialog 10) in every
+               context; other picker keys keep their routes. */
+            if (yt2_combat_key(&state->combat, 0x1Bu,
+                               explore_present,
+                               state) == YT2_STATUS_OK) {
+                explore_flush_save(state);
+            }
+            session_drain_sfx(state);
+            return;
+        }
         if (event->scancode == PLAY_SCAN_UP ||
             event->scancode == PLAY_SCAN_DOWN ||
             event->scancode == PLAY_SCAN_LEFT ||

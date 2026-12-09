@@ -118,12 +118,20 @@ int test_party(void)
     yt2_write_u16(block + TEST_SLOT_BASE + 0x36, 0x1112u);
     yt2_write_u16(block + TEST_SLOT_BASE + 0x72, 0x2122u);
 
+    /* Purse legs live in the block at +0xB4/+0xB8/+0xBC. */
+    block[0xB4] = 0x12u;
+    block[0xB5] = 0x34u;
+    block[0xB8] = 0x56u;
+    block[0xBC] = 0x78u;
+
     CHECK(yt2_party_parse(block, YT2_PARTY_BLOCK_SIZE, &party) ==
           YT2_STATUS_OK);
     CHECK(party.game_speed == 5u);
     CHECK(party.x == 161u && party.y == 34u);
     CHECK(party.facing == 0x4000u && party.scene == 453u);
     CHECK(party.pool[0].id == 412u && party.pool[0].count == 3u);
+    CHECK(party.gold[0] == 0x12u && party.gold[1] == 0x34u &&
+          party.ore[0] == 0x56u && party.nuore[0] == 0x78u);
     CHECK(party.pool[5].id == 0u);
     CHECK(party.roster_count == 1u);
     CHECK(strcmp(party.roster[0].name, "CONAN") == 0);

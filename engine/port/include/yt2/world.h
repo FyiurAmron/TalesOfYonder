@@ -122,6 +122,19 @@
 #define YT2_WORLD_OBJDEF_OFFSET 0x1A792Au
 #define YT2_WORLD_OBJDEF_SIZE 106u
 /*
+ * Dialogue records (WORLD file 15, fn_0C956/fn_18122/fn_1808E/fn_18143; the
+ * bases are the DGROUP dwords at CE93h/CE97h/CE9Fh):
+ *   header: 40-byte blocks indexed by the talk cell's object id (w2);
+ *   keywords: 58-byte records, the header's count at its start block;
+ *   text: 34-byte pre-wrapped lines, the header's count at its start block.
+ */
+#define YT2_WORLD_DIALOGUE_HEADER_OFFSET 0x167822u
+#define YT2_WORLD_DIALOGUE_HEADER_SIZE 40u
+#define YT2_WORLD_DIALOGUE_KEYWORD_OFFSET 0x168F92u
+#define YT2_WORLD_DIALOGUE_KEYWORD_SIZE 58u
+#define YT2_WORLD_DIALOGUE_TEXT_OFFSET 0x17725Cu
+#define YT2_WORLD_DIALOGUE_TEXT_SIZE 34u
+/*
  * The embedded LOGO.PCX (fn_15DC2's VBE picture): the EXE's static offset
  * table names 0x1AE0F6 and v_9099 sizes it 0x721E; the PCX header and its
  * 640x480 dimensions plus the 0x0C palette trailer self-check the range.

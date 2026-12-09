@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "yt2/combat.h"
+#include "yt2/item_detail.h"
 #include "yt2/items.h"
 #include "yt2/party.h"
 #include "yt2/pictures.h"

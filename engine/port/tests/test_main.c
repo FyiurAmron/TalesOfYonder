@@ -8,6 +8,7 @@ int test_ingamemenu(void);
 int test_catalog(void);
 int test_classes(void);
 int test_cursor(void);
+int test_dialogue(void);
 int test_intro(void);
 int test_items(void);
 int test_mapview(void);
@@ -38,6 +39,7 @@ int main(void)
     test_catalog();
     test_classes();
     test_cursor();
+    test_dialogue();
     test_intro();
     test_items();
     test_mapview();

@@ -19,6 +19,11 @@
 #define YT2_TEXT_FIRST_CHAR 0x20u
 #define YT2_TEXT_LAST_CHAR 0x7Fu
 
+/* Font banks 0..3 (DGROUP 214h table; bank 0 is the normal face,
+   1..3 the speaker-tier alien faces).  Out-of-range banks use 0. */
+void yt2_text_draw_bank(yt2_surface *surface, int x, int y, const char *text,
+                        uint8_t color, unsigned int bank);
+
 /* Draw one zero-terminated line; characters outside the face advance only. */
 void yt2_text_draw(yt2_surface *surface, int x, int y, const char *text,
                    uint8_t color);

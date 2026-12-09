@@ -45,14 +45,7 @@ static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
 static const unsigned int combat_bands[] = {0x2Eu, 0x2Bu, 0x28u, 0x24u,
                                             0x19u};
 
-/* fn_0B4EE level thresholds (DGROUP:0x92C7, BCD dwords). */
-static const uint8_t combat_xp_table[][4] = {
-    {0x00u, 0x00u, 0x06u, 0x80u}, {0x00u, 0x00u, 0x18u, 0x50u},
-    {0x00u, 0x00u, 0x26u, 0x00u}, {0x00u, 0x00u, 0x55u, 0x00u},
-    {0x00u, 0x01u, 0x00u, 0x00u}, {0x00u, 0x01u, 0x70u, 0x00u},
-    {0x00u, 0x02u, 0x60u, 0x00u}, {0x00u, 0x04u, 0x95u, 0x00u},
-    {0x00u, 0x07u, 0x97u, 0x00u}, {0x00u, 0x12u, 0x50u, 0x00u},
-};
+
 
 /* Damage/effect records (DGROUP 0x90AB, 50 x 12 bytes, static init
    data, identical boot to post-game): +0 SFX, +2 portrait pic,
@@ -123,6 +116,12 @@ static void combat_monster_turn(yt2_combat *combat, unsigned int engaged,
                                 yt2_room_present_fn present, void *context);
 static void combat_build_queue(yt2_combat *combat);
 static void combat_paint_highlight(yt2_combat *combat);
+static void combat_paint_sheet(yt2_combat *combat,
+                               const yt2_character *member, unsigned int slot);
+static void combat_paint_sheet_panel(yt2_combat *combat,
+                                     const yt2_character *member);
+static void member_stats(yt2_combat *combat, const yt2_character *member);
+static yt2_character *combat_dialogue_speaker(yt2_combat *combat);
 static void combat_delay(yt2_combat *combat, unsigned int ticks);
 static void combat_rederive(yt2_character *member);
 static void combat_recompute(yt2_combat *combat, yt2_character *member);
@@ -215,6 +214,18 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->menu_requested = 0;
     combat->member_page = 0;
     combat->sheet_open = 0u;
+    combat->dialogue_open = 0;
+    combat->dialogue_pack_mode = 0u;
+    combat->sell_journal_valid = 0;
+    combat->dialogue_object = 0;
+    combat->dialogue_picker_open = 0;
+    combat->dialogue_bonus_open = 0;
+    combat->dialogue_picker_translate = 0;
+    combat->dialogue_pending_npc = 0u;
+    combat->dialogue_riddle_open = 0;
+    combat->dialogue_riddle_wait = 0;
+    combat->dialogue_buy_open = 0;
+    combat->dialogue_buy_error = 0;
     combat->pack_open = 0u;
     combat->pack_current = 0u;
     combat->panel_saved_pack = 0u;
@@ -736,45 +747,13 @@ static void combat_dot_death(void *context, yt2_room_object *obj)
     combat_clear_cell(combat, obj);
 }
 
-/* fn_0B4EE: ready the next level when XP crosses its threshold. */
+/* fn_0B4EE: ready the next level when XP crosses its threshold
+   (shared with the dialogue arms; the full 25-entry table lives in
+   party.c). */
 static void combat_level_up(yt2_combat *combat, yt2_character *member)
 {
-    uint8_t xp[4];
-    unsigned int level;
-    unsigned int count =
-        (unsigned int)(sizeof(combat_xp_table) / sizeof(combat_xp_table[0]));
-
     (void)combat;
-    if (member == NULL) {
-        return;
-    }
-    member->ready = 0u;
-    if ((member->status & 0x1C40u) != 0u) {
-        return;
-    }
-    /* experience holds the raw little-endian save bytes (BCD). */
-    xp[0] = (uint8_t)(member->experience & 0xFFu);
-    xp[1] = (uint8_t)((member->experience >> 8) & 0xFFu);
-    xp[2] = (uint8_t)((member->experience >> 16) & 0xFFu);
-    xp[3] = (uint8_t)((member->experience >> 24) & 0xFFu);
-    level = member->level;
-    if (level == 0u) {
-        return;
-    }
-    for (;;) {
-        unsigned int leg = level - 1u;
-
-        if (leg >= count) {
-            break;
-        }
-        if (combat_bcd_compare(xp, combat_xp_table[leg]) < 0) {
-            break;
-        }
-        level++;
-    }
-    if (level > member->level) {
-        member->ready = (uint16_t)level;
-    }
+    yt2_party_level_ready(member);
 }
 
 /* Missile staging (fn_1C211 + fn_1C10F x4 + fn_1C154): a
@@ -2674,7 +2653,7 @@ static int combat_repaint_impl(yt2_combat *combat,
                        (!combat->chest_open &&
                         !combat->chest_compass_fresh);
     if (combat->chest_open || combat->chest_prompt ||
-        combat->chest_paint_stale) {
+        combat->chest_paint_stale || combat->dialogue_open) {
         /* fn_10E6A: modal repaints reuse the retained view line
            (the open-modal ++ above survives until close). */
         yt2_room_render_stale(room, combat->surface);
@@ -2721,6 +2700,129 @@ static int combat_repaint_impl(yt2_combat *combat,
                 }
             }
         }
+    }
+    if (combat->dialogue_open && !combat->dialogue_object &&
+        combat->world != NULL && combat->room->party != NULL) {
+        /* fn_06EA4 wipes the side panel, then the modal paints. */
+        chest_side_panel_clear(combat, 1u);
+        if (combat->dialogue_bonus_open) {
+            /* fn_09484: sheet panel + stat rows + bonus title/pool/close. */
+            yt2_character *speaker = combat_dialogue_speaker(combat);
+
+            if (speaker != NULL) {
+                char number[16];
+
+                combat_paint_sheet_panel(combat, speaker);
+                combat_paint_sheet(combat, speaker,
+                                   combat->room->party->assigned[0]);
+                member_stats(combat, speaker);
+                yt2_text_draw(combat->surface, 144, 93, "BONUS POINTS",
+                              0x0Fu);
+                yt2_item_format_commas(number, sizeof(number),
+                                       combat->dialogue.bonus_points);
+                yt2_text_draw(combat->surface, 171, 103, number, 0x0Fu);
+                yt2_text_draw(combat->surface, 165, 113, "C",
+                              combat->dialogue.bonus_points != 0u ? 0x36u
+                                                                  : 0x7Bu);
+                yt2_text_draw(combat->surface, 171, 113, "LOSE",
+                              combat->dialogue.bonus_points != 0u ? 0x36u
+                                                                  : 0x0Fu);
+            }
+        } else {
+            yt2_dialogue_paint(combat->world->bytes, combat->world->size,
+                               combat->pictures, combat->surface,
+                               combat->room->party, &combat->dialogue);
+            if (combat->dialogue.side_stats_visible) {
+                yt2_character *speaker = combat_dialogue_speaker(combat);
+
+                if (speaker != NULL) {
+                    member_stats(combat, speaker);
+                }
+            }
+        }
+        if (combat->dialogue_picker_open) {
+            /* fn_0A834 dialogs 10/11: WHO WILL BARTER?/TRANSLATE? */
+            yt2_text_draw(combat->surface, 240, 96, "WHO WILL", 0x8Au);
+            yt2_text_draw(combat->surface, 240, 102,
+                          combat->dialogue_picker_translate ? "TRANSLATE?"
+                                                            : "BARTER?",
+                          0x8Au);
+        }
+        if (combat->dialogue_buy_open) {
+            /* fn_0B00F prompt paint over the dialogue frame. */
+            yt2_party *party = combat->room->party;
+            unsigned int gold_value = 0u;
+            char number[16];
+            char echo[16];
+
+            for (unsigned int i = 0u; i < 4u; i++) {
+                gold_value = gold_value * 100u +
+                             (unsigned int)(party->gold[i] >> 4) * 10u +
+                             (unsigned int)(party->gold[i] & 15u);
+            }
+            yt2_text_draw(combat->surface, 76, 44,
+                          "PRESS ESCAPE TO EXIT", 0x9Bu);
+            yt2_text_draw(combat->surface, 22, 67,
+                          "ORE COSTS 10 GOLD PER UNIT.", 0x0Du);
+            yt2_text_draw(combat->surface, 22, 79,
+                          "YOU CAN AFFORD UP TO", 0x0Du);
+            yt2_item_format_commas(number, sizeof(number), gold_value / 10u);
+            yt2_text_draw(combat->surface, 148, 79, number, 0x0Du);
+            yt2_text_draw(combat->surface, 22, 91,
+                          "ENTER QUANTITY TO BUY", 0x0Fu);
+            /* Editor exit erases the echo (error WaitKey frame). */
+            if (!combat->dialogue_buy_error) {
+                memcpy(echo, combat->dialogue_buy_text,
+                       combat->dialogue_buy_len);
+                echo[combat->dialogue_buy_len] = '-';
+                echo[combat->dialogue_buy_len + 1u] = '\0';
+                yt2_text_draw_opaque(combat->surface, 22, 97, echo, 0x0Fu,
+                                     0x44u);
+            }
+            yt2_text_draw(combat->surface, 22, 115, "GOLD COINS:", 0x0Fu);
+            yt2_item_format_commas(number, sizeof(number), gold_value);
+            yt2_text_draw(combat->surface, 94, 115, number, 0x8Au);
+            if (combat->dialogue_buy_error) {
+                yt2_text_draw(combat->surface, 22, 103,
+                              "YOU DON'T HAVE ENOUGH GOLD.", 0x7Bu);
+            }
+        }
+        if (combat->dialogue.state == YT2_DIALOGUE_RIDDLE &&
+            combat->dialogue_riddle_open) {
+            /* fn_0A6BC prompt paint (portraits/text already painted). */
+            char echo[40];
+            unsigned int length = combat->dialogue_buy_len;
+
+            if (length > 34u) {
+                length = 34u;
+            }
+            yt2_text_draw(combat->surface, 76, 44,
+                          "PRESS ESCAPE TO EXIT", 0x9Bu);
+            /* Editor exit erases the echo line before verdicts. */
+            if (combat->dialogue_riddle_wait == 0) {
+                memcpy(echo, combat->dialogue_buy_text, length);
+                echo[length] = '-';
+                echo[length + 1u] = '\0';
+                yt2_text_draw_opaque(combat->surface, 22, 109, echo, 0x0Fu,
+                                     0x44u);
+            }
+            if (combat->dialogue_riddle_wait == 1) {
+                yt2_text_draw(combat->surface, 22, 115,
+                              "THAT IS INCORRECT.", 0x7Bu);
+            } else if (combat->dialogue_riddle_wait == 2) {
+                yt2_text_draw(combat->surface, 22, 115,
+                              "THAT SOUNDS GOOD TO ME.", 0x8Au);
+            }
+        }
+    }
+    if (combat->dialogue_picker_open && !combat->dialogue_open &&
+        combat->world != NULL && combat->room->party != NULL) {
+        chest_side_panel_clear(combat, 1u);
+        yt2_text_draw(combat->surface, 240, 96, "WHO WILL", 0x8Au);
+        yt2_text_draw(combat->surface, 240, 102,
+                      combat->dialogue_picker_translate ? "TRANSLATE?"
+                                                        : "BARTER?",
+                      0x8Au);
     }
     if (combat->chest_side_panel_lines > 0u) {
         chest_side_panel_paint(combat);
@@ -4061,6 +4163,26 @@ static int combat_pack_open(yt2_combat *combat, unsigned int member,
             pack_paint_member(combat, i);
         }
     }
+    /* Dialogue pack modes (fn_08668): the bottom instruction lines
+       over the side panel, opaque on background 4 (v_0B26 == 0). */
+    if (combat->dialogue_pack_mode == 8u) {
+        yt2_text_draw_opaque(combat->surface, 241, 167, "SPACEBAR TO",
+                             0x7Bu, 0x04u);
+        yt2_text_draw_opaque(combat->surface, 241, 173, "ENHANCE ITEM",
+                             0x7Bu, 0x04u);
+    } else if (combat->dialogue_pack_mode == 4u) {
+        yt2_text_draw_opaque(combat->surface, 241, 167, "SPACEBAR TO",
+                             0x7Bu, 0x04u);
+        yt2_text_draw_opaque(combat->surface, 241, 173, "REPAIR ITEM",
+                             0x7Bu, 0x04u);
+    } else if (combat->dialogue_pack_mode == 0x10u) {
+        yt2_text_draw_opaque(combat->surface, 241, 173, "SPACEBAR TO ",
+                             0x7Bu, 0x04u);
+        yt2_text_draw_opaque(combat->surface, 241, 179, "SELL ITEM OR",
+                             0x7Bu, 0x04u);
+        yt2_text_draw_opaque(combat->surface, 241, 185, "ESC TO UNDO ",
+                             0x7Bu, 0x04u);
+    }
     /* B1's pack never paints the member border (v_50C0 is the
        sheet's); s11's borderless strip proves it. */
     combat->member_page = 1;
@@ -4108,6 +4230,9 @@ static int combat_pack_close(yt2_combat *combat, unsigned int member,
        here); explore drops land with the ground-spawn slice. */
     combat->pack_open = 0u;
     combat->pack_current = 0u;
+    combat->dialogue_pack_mode = 0u;
+    combat->room->f5060 &= (uint16_t)~0x1Cu;
+    combat->sell_journal_valid = 0;
     combat->chest_side_panel_lines = 0u;
     /* P/rhold close flushes every member (B1 sub_09032);
        last-pane toggle flushes just it (B1 sub_091AF). */
@@ -5665,31 +5790,7 @@ static void chest_equip_bonuses(yt2_combat *combat, yt2_character *member,
 /* fn_0AB61: rederive capacity and base combat bonuses. */
 static void combat_rederive(yt2_character *member)
 {
-    unsigned int str = member->current.attributes.strength;
-    unsigned int dex = member->current.attributes.dexterity;
-    unsigned int max_str = member->maximum.attributes.strength;
-    unsigned int max_dex = member->maximum.attributes.dexterity;
-
-    member->current.combat.carry_capacity = (uint16_t)(str * 10u);
-    member->maximum.combat.carry_capacity = (uint16_t)(max_str * 10u);
-    member->base[3] = 0u;
-    member->base[4] = 0u;
-    member->max_base[3] = 0u;
-    member->max_base[4] = 0u;
-    if (str > 0x48u) {
-        member->base[3] = (uint16_t)(((str - 0x48u) * 20u + 50u) / 100u);
-    }
-    if (dex > 0x48u) {
-        member->base[4] = (uint16_t)(((dex - 0x48u) * 20u + 50u) / 100u);
-    }
-    if (max_str > 0x48u) {
-        member->max_base[3] =
-            (uint16_t)(((max_str - 0x48u) * 20u + 50u) / 100u);
-    }
-    if (max_dex > 0x48u) {
-        member->max_base[4] =
-            (uint16_t)(((max_dex - 0x48u) * 20u + 50u) / 100u);
-    }
+    yt2_party_rederive(member);
 }
 
 /* fn_0B3D2: recompute current/max combat stats from bases+equipment. */
@@ -5836,7 +5937,11 @@ static void chest_portrait_drop(yt2_combat *combat, unsigned int position)
 }
 
 /* loc_075B8: SPACE closes (taken flush + explore render). */
-static void chest_close(yt2_combat *combat)
+static void combat_dialogue_object_closed(yt2_combat *combat);
+
+/* B1 has two close shapes: sub_07AD9 (SFX 6 + message dec) and the
+   loc_07627 bit-8 quick-dismiss (same dec + taken write, silent). */
+static void chest_close_ex(yt2_combat *combat, int quiet)
 {
     size_t at =
         YT2_CHEST_TAKEN_OFFSET + (size_t)combat->chest_index;
@@ -5853,7 +5958,9 @@ static void chest_close(yt2_combat *combat)
         combat->room->save_dirty = 1;
     }
     if ((combat->room->f5060 & 0x80u) == 0u && (flags & 2u) == 0u) {
-        combat_sfx(combat, 6u);
+        if (!quiet) {
+            combat_sfx(combat, 6u);
+        }
         if (combat->chest_messages > 0u) {
             combat->chest_messages--;
             chest_bump_view(combat, 1);
@@ -5869,6 +5976,1012 @@ static void chest_close(yt2_combat *combat)
     /* The close presents stale: repaint the restored panel now
        (B1's fn_11836 + fn_117AC at loc_00465). */
     yt2_combat_panel_paint(combat, combat->surface);
+    if (combat->dialogue_object) {
+        combat_dialogue_object_closed(combat);
+    }
+}
+
+static void chest_close(yt2_combat *combat)
+{
+    chest_close_ex(combat, 0);
+}
+
+/* Dialogue keyword click rects (B1 table at 645Eh): two columns of
+   five, ids 1..10. */
+static const combat_box dialogue_keyword_boxes[] = {
+    {58, 135, 32, 37, 1},  {58, 135, 38, 43, 2},  {58, 135, 44, 49, 3},
+    {58, 135, 50, 55, 4},  {58, 135, 56, 61, 5},  {142, 220, 32, 37, 6},
+    {142, 220, 38, 43, 7}, {142, 220, 44, 49, 8}, {142, 220, 50, 55, 9},
+    {142, 220, 56, 61, 10},
+};
+
+static void combat_dialogue_save_party(yt2_combat *combat)
+{
+    if (combat->save != NULL && combat->save->bytes != NULL &&
+        combat->room != NULL && combat->room->party != NULL) {
+        yt2_party_write(combat->save->bytes + YT2_SAVE_PARTY_OFFSET,
+                        YT2_SAVE_PARTY_SIZE, combat->room->party);
+    }
+}
+
+/* First assigned member (B1's [v_50C0] = 963Bh for the dialogue arms). */
+static yt2_character *combat_dialogue_speaker(yt2_combat *combat)
+{
+    yt2_party *party;
+    unsigned int slot;
+
+    if (combat == NULL || combat->room == NULL ||
+        combat->room->party == NULL) {
+        return NULL;
+    }
+    party = combat->room->party;
+    slot = party->assigned[0];
+    if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return NULL;
+    }
+    return &party->roster[slot - 1u];
+}
+
+/* Tail grants (dialogue.c) plus the fn_0ABEC means refresh. */
+static void combat_dialogue_tail(yt2_combat *combat)
+{
+    yt2_dialogue_keyword keyword;
+
+    if (combat->world == NULL || combat->room->party == NULL ||
+        yt2_dialogue_keyword_at(combat->world->bytes, combat->world->size,
+                                &combat->dialogue,
+                                combat->dialogue.current,
+                                &keyword) != YT2_STATUS_OK) {
+        return;
+    }
+    if (yt2_dialogue_tail_grants(combat->room->party, &combat->dialogue,
+                                 &keyword)) {
+        yt2_party *party = combat->room->party;
+
+        /* fn_0B588's fn_0AB61 per granted member ends in fn_0B3D2. */
+        for (unsigned int i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+            unsigned int slot = party->assigned[i];
+            yt2_character *member;
+
+            if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+                continue;
+            }
+            member = &party->roster[slot - 1u];
+            if ((member->status & 0x40u) != 0u) {
+                continue;
+            }
+            combat_recompute(combat, member);
+        }
+        yt2_room_update_skill_flags(combat->room->party);
+    }
+}
+
+/* After a select present: run the owed fn_195DA recompute and the
+   tail grants in B1's order (fn_0CB2A, then loc_07D54). */
+static void combat_dialogue_after_present(yt2_combat *combat)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+
+    if (dialogue->challenge_sfx != 0u) {
+        combat_sfx(combat, dialogue->challenge_sfx);
+        dialogue->challenge_sfx = 0u;
+    }
+    if (dialogue->arm_sfx != 0u) {
+        combat_sfx(combat, dialogue->arm_sfx);
+        dialogue->arm_sfx = 0u;
+    }
+    if (dialogue->bonus_skill_pending && !combat->dialogue_bonus_open) {
+        /* Skill purchase (loc_0BFE2): pay, copy max->cur (done in
+           the arm), then the fn_09484 screen before the skill bit. */
+        dialogue->bonus_started = 1;
+        combat->dialogue_bonus_open = 1;
+    }
+    if (dialogue->state == YT2_DIALOGUE_TRAIN_WAIT) {
+        /* fn_0AB61 tail (loc_0C55F): recompute combat stats from
+           bases+equipment after the purchase gains. */
+        yt2_character *speaker = combat_dialogue_speaker(combat);
+
+        if (speaker != NULL) {
+            combat_recompute(combat, speaker);
+        }
+    }
+    if (dialogue->recompute_pending) {
+        dialogue->recompute_pending = 0;
+        if (combat->world != NULL) {
+            yt2_dialogue_recompute_flags(combat->world->bytes,
+                                         combat->world->size, dialogue,
+                                         combat_dialogue_speaker(combat));
+            /* B1 loc_0CBA0: fn_0B9B4 rebuilds the topic menu right
+               after the fn_195DA recompute, before the next pick. */
+            yt2_dialogue_build_menu(combat->world->bytes,
+                                    combat->world->size,
+                                    combat->room->party, dialogue);
+        }
+    }
+    combat_dialogue_tail(combat);
+}
+
+/* Picker confirm (fn_0A834 dialog 10 result into fn_0B383): a fit
+   member saves as the opener (active[0], B1's v_94F3) and the armed
+   post-select arms rerun (buy editor, sell pack, or object modal);
+   a dead/out pick buzzes and stays (fn_0A692). */
+static int combat_dialogue_picker_confirm(yt2_combat *combat,
+                                          unsigned int slot,
+                                          yt2_room_present_fn present,
+                                          void *context);
+
+static int combat_dialogue_picker_cancel(yt2_combat *combat,
+                                         yt2_room_present_fn present,
+                                         void *context)
+{
+    combat->dialogue_picker_open = 0;
+    combat->dialogue_picker_translate = 0;
+    combat->dialogue_pending_npc = 0u;
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* Object arm (fn_0CCB9/fn_0AFBE): record flags 0x1000/0x8000 open
+   the chest modal for door record `type` (fn_07727 + fn_073E3, the
+   existing chest machinery).  Repaints here (the chest branch paints
+   the modal); returns 1 when handled. */
+static int combat_dialogue_object_arm(yt2_combat *combat,
+                                      yt2_room_present_fn present,
+                                      void *context)
+{
+    yt2_dialogue_keyword keyword;
+
+    if (combat->world == NULL || combat->room->party == NULL ||
+        combat->dialogue.state != YT2_DIALOGUE_MENU ||
+        yt2_dialogue_keyword_at(combat->world->bytes, combat->world->size,
+                                &combat->dialogue,
+                                combat->dialogue.current,
+                                &keyword) != YT2_STATUS_OK ||
+        (keyword.flags & 0x9000u) == 0u) {
+        return 0;
+    }
+    if (chest_load(combat, keyword.type) != YT2_STATUS_OK) {
+        return 0;
+    }
+    if ((keyword.flags & 0x8000u) != 0u) {
+        combat->room->f5060 |= 0x20u;
+    }
+    chest_enter_modal(combat);
+    combat->dialogue_object = 1;
+    yt2_combat_repaint(combat, present, context);
+    return 1;
+}
+
+static void combat_dialogue_riddle_arm(yt2_combat *combat);
+
+/* Chest close back into the dialogue (fn_0CCB9/fn_0AFBE tail):
+   redispatch the first visible keyword. */
+static void combat_dialogue_object_closed(yt2_combat *combat)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+
+    combat->dialogue_object = 0;
+    combat->room->f5060 &= (uint16_t)~0x20u;
+    if (combat->world == NULL || combat->room->party == NULL ||
+        dialogue->visible_count == 0u) {
+        return;
+    }
+    yt2_dialogue_dispatch_record(combat->world->bytes, combat->world->size,
+                                 combat->room->party, dialogue,
+                                 dialogue->visible[0],
+                                 (combat->room->f5060 & 0x40u) != 0u,
+                                 combat_dialogue_speaker(combat));
+    if (dialogue->state == YT2_DIALOGUE_RIDDLE) {
+        combat_dialogue_riddle_arm(combat);
+    } else {
+        combat_dialogue_tail(combat);
+    }
+    combat_dialogue_save_party(combat);
+}
+
+/* Post-select arms in B1 dispatch order: object modal (0x1000/0x8000),
+   pack (0x100/0x40), buy (0x80).  Returns 1 when a sub-modal already
+   presented (pack panes or the chest modal). */
+static int combat_dialogue_post_arms(yt2_combat *combat,
+                                    yt2_room_present_fn present,
+                                    void *context)
+{
+    yt2_dialogue_keyword keyword;
+    unsigned int mode;
+
+    if (combat->world == NULL || combat->pack_open != 0u ||
+        yt2_dialogue_keyword_at(combat->world->bytes, combat->world->size,
+                                &combat->dialogue,
+                                combat->dialogue.current,
+                                &keyword) != YT2_STATUS_OK) {
+        return 0;
+    }
+    /* Member picker gate (fn_0B383, loc_07D13): BUY-named records and
+       C000 records pick a fit opener first (saved in active[0]);
+       &0x4000 then opens the sell pack (fn_0B30B). */
+    if (combat->dialogue.state == YT2_DIALOGUE_MENU &&
+        (((keyword.flags & 0x0080u) != 0u &&
+          strncmp(keyword.name, "BUY ", 4u) == 0) ||
+         (keyword.flags & 0xC000u) != 0u)) {
+        int saved = yt2_dialogue_opener_saved(combat->room->party);
+
+        if (saved < 0) {
+            combat_sfx(combat, 3u);
+        }
+        if (saved <= 0) {
+            combat->dialogue_picker_open = 1;
+            return 0;
+        }
+        if ((keyword.flags & 0x4000u) != 0u) {
+            combat->dialogue_pack_mode = 0x10u;
+            if (combat_pack_open(combat, 0u, present, context) ==
+                YT2_STATUS_OK) {
+                return 1;
+            }
+            combat->dialogue_pack_mode = 0u;
+            return 0;
+        }
+        /* BUY with a saved opener falls through to the buy trigger. */
+    }
+    if (combat_dialogue_object_arm(combat, present, context)) {
+        return 1;
+    }
+    mode = yt2_dialogue_pack_mode(&keyword);
+    if (mode == 0u) {
+        /* Buy arm (fn_0B00F, record flag 0x80): B1 reaches it via the
+           "BUY "-named fn_0B383 path or the fn_0CB2A tail.  Pure
+           flag-0x80 riddle records (GIVE ANSWER etc.) go to fn_0A6BC
+           instead (deferred below); the member picker fn_0B383 itself
+           is also deferred — the editor opens directly.  The caller's
+           repaint paints the prompt. */
+        if ((keyword.flags & 0x0080u) != 0u &&
+            combat->dialogue.state == YT2_DIALOGUE_MENU &&
+            (strncmp(keyword.name, "BUY ", 4u) == 0 ||
+             (keyword.flags & 0x0800u) != 0u)) {
+            combat->dialogue_buy_open = 1;
+            combat->dialogue_buy_error = 0;
+            combat->dialogue_buy_type = keyword.type;
+            combat->dialogue_buy_len = 0u;
+            combat->dialogue_buy_text[0] = '\0';
+        }
+        return 0;
+    }
+    combat->dialogue_pack_mode = mode;
+    if (combat_pack_open(combat, 0u, present, context) != YT2_STATUS_OK) {
+        combat->dialogue_pack_mode = 0u;
+        return 0;
+    }
+    return 1;
+}
+
+static void combat_dialogue_riddle_arm(yt2_combat *combat);
+
+static int combat_dialogue_picker_confirm(yt2_combat *combat,
+                                          unsigned int slot,
+                                          yt2_room_present_fn present,
+                                          void *context)
+{
+    yt2_party *party = combat->room->party;
+
+    if (party == NULL || slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return YT2_STATUS_OK;
+    }
+    if ((party->roster[slot - 1u].status & 0x1C40u) != 0u) {
+        combat_sfx(combat, 3u);
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_picker_translate) {
+        unsigned int npc = combat->dialogue_pending_npc;
+
+        party->active[3] = (uint16_t)slot;
+        combat->dialogue_picker_open = 0;
+        combat->dialogue_picker_translate = 0;
+        combat->dialogue_pending_npc = 0u;
+        if (combat->world != NULL &&
+            yt2_dialogue_open(combat->world->bytes, combat->world->size,
+                              party, npc, &combat->dialogue) ==
+                YT2_STATUS_OK) {
+            combat->dialogue.translator_slot = slot;
+            combat->dialogue_open = 1;
+            combat->room->f5060 |= 0x80u;
+            combat->chest_side_panel_lines = 0u;
+        }
+        combat_dialogue_save_party(combat);
+        return yt2_combat_repaint(combat, present, context);
+    }
+    party->active[0] = (uint16_t)slot;
+    combat->dialogue_picker_open = 0;
+    if (combat_dialogue_post_arms(combat, present, context)) {
+        return YT2_STATUS_OK;
+    }
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* Buy redispatch (fn_0B00F exit: record 1 through loc_07C5C). */
+static int combat_dialogue_buy_redispatch(yt2_combat *combat,
+                                          yt2_room_present_fn present,
+                                          void *context)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+
+    combat->dialogue_buy_open = 0;
+    combat->dialogue_buy_error = 0;
+    combat->dialogue_buy_len = 0u;
+    combat->dialogue_buy_text[0] = '\0';
+    if (combat->world == NULL || combat->room->party == NULL ||
+        yt2_dialogue_dispatch_record(combat->world->bytes,
+                                     combat->world->size,
+                                     combat->room->party, dialogue, 1u,
+                                     (combat->room->f5060 & 0x40u) != 0u,
+                                     combat_dialogue_speaker(combat)) !=
+            YT2_STATUS_OK) {
+        dialogue->state = YT2_DIALOGUE_MENU;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_RIDDLE) {
+        combat_dialogue_riddle_arm(combat);
+        return yt2_combat_repaint(combat, present, context);
+    }
+    combat_dialogue_after_present(combat);
+    combat_dialogue_save_party(combat);
+    if (combat_dialogue_post_arms(combat, present, context)) {
+        return YT2_STATUS_OK;
+    }
+    {
+        int healed = dialogue->price_healed;
+        int status;
+
+        dialogue->price_healed = 0;
+        status = yt2_combat_repaint(combat, present, context);
+        if (healed && status == YT2_STATUS_OK && present != NULL) {
+            /* fn_171AE portrait refresh after the cure legs. */
+            yt2_room_paint_portraits(combat->room->party, combat->pictures,
+                                     combat->surface);
+            present(context);
+        }
+        return status;
+    }
+}
+
+/* Buy quantity editor (fn_0B00F + fn_09CAC/fn_0D29A): digits and
+   printables append (conversion skips non-digits), backspace pops,
+   ENTER confirms, ESC cancels; both exits redispatch record 1. */
+static int combat_dialogue_buy_key(yt2_combat *combat, unsigned int ascii,
+                                   yt2_room_present_fn present,
+                                   void *context)
+{
+    if (combat->dialogue_buy_error) {
+        combat->dialogue_buy_error = 0;
+        combat->dialogue_buy_len = 0u;
+        combat->dialogue_buy_text[0] = '\0';
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (ascii == 0x1Bu) {
+        return combat_dialogue_buy_redispatch(combat, present, context);
+    }
+    if (ascii == 0x0Du) {
+        uint8_t qty[4];
+
+        if (!yt2_dialogue_buy_convert(combat->dialogue_buy_text,
+                                      combat->dialogue_buy_len, qty) ||
+            (qty[0] | qty[1] | qty[2] | qty[3]) == 0 ||
+            combat->room->party == NULL ||
+            !yt2_dialogue_buy_purchase(combat->room->party,
+                                       combat->dialogue_buy_type, qty)) {
+            if (combat->room->party != NULL &&
+                yt2_dialogue_buy_convert(combat->dialogue_buy_text,
+                                         combat->dialogue_buy_len, qty) &&
+                (qty[0] | qty[1] | qty[2] | qty[3]) != 0) {
+                combat->dialogue_buy_error = 1;
+                return yt2_combat_repaint(combat, present, context);
+            }
+            return combat_dialogue_buy_redispatch(combat, present, context);
+        }
+        combat_sfx(combat, 7u);
+        return combat_dialogue_buy_redispatch(combat, present, context);
+    }
+    if (ascii == 0x08u) {
+        if (combat->dialogue_buy_len == 0u) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+        combat->dialogue_buy_len--;
+        combat->dialogue_buy_text[combat->dialogue_buy_len] = '\0';
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (ascii >= 0x20u && ascii <= 0x7Fu) {
+        if (combat->dialogue_buy_len >= 11u) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+        combat->dialogue_buy_text[combat->dialogue_buy_len++] =
+            (char)ascii;
+        combat->dialogue_buy_text[combat->dialogue_buy_len] = '\0';
+        return yt2_combat_repaint(combat, present, context);
+    }
+    return YT2_STATUS_OK;
+}
+
+/* Riddle arm (fn_0A6BC entry): clear the quest-live bit, reset input. */
+static void combat_dialogue_riddle_arm(yt2_combat *combat)
+{
+    if (!combat->dialogue_riddle_open) {
+        combat->dialogue_riddle_open = 1;
+        combat->dialogue_riddle_wait = 0;
+        combat->dialogue_buy_len = 0u;
+        combat->dialogue_buy_text[0] = '\0';
+        combat->room->f5060 &= (uint16_t)~0x40u;
+    }
+}
+
+/* Riddle exit (fn_0A6BC ret into loc_07CEB): re-apply the record,
+   rebuild the menu, back to the keyword loop (no tail). */
+static int combat_dialogue_riddle_done(yt2_combat *combat, int right,
+                                       yt2_room_present_fn present,
+                                       void *context)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+    yt2_dialogue_keyword keyword;
+
+    combat->dialogue_riddle_open = 0;
+    combat->dialogue_riddle_wait = 0;
+    combat->dialogue_buy_len = 0u;
+    combat->dialogue_buy_text[0] = '\0';
+    if (right) {
+        combat->room->f5060 |= 0x40u;
+    }
+    if (combat->world != NULL && combat->room->party != NULL &&
+        yt2_dialogue_keyword_at(combat->world->bytes, combat->world->size,
+                                dialogue, dialogue->current,
+                                &keyword) == YT2_STATUS_OK) {
+        yt2_dialogue_apply(combat->room->party, dialogue, &keyword,
+                           (combat->room->f5060 & 0x40u) != 0u);
+        yt2_dialogue_build_menu(combat->world->bytes, combat->world->size,
+                                combat->room->party, dialogue);
+    }
+    /* loc_07CEB: fn_0B971 frame-only paint after the riddle, so
+       the menu frame shows keywords over blank text. */
+    dialogue->suppress_text = 1;
+    dialogue->state = YT2_DIALOGUE_MENU;
+    combat_dialogue_save_party(combat);
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* Any-key/click after a verdict (fn_0A6BC WaitKey). */
+static int combat_dialogue_riddle_wait_key(yt2_combat *combat,
+                                           yt2_room_present_fn present,
+                                           void *context)
+{
+    if (combat->dialogue_riddle_wait == 2) {
+        return combat_dialogue_riddle_done(combat, 1, present, context);
+    }
+    combat->dialogue_riddle_wait = 0;
+    combat->dialogue_buy_len = 0u;
+    combat->dialogue_buy_text[0] = '\0';
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* Riddle editor keys (fn_0D29A at (22,109), max 34 chars). */
+static int combat_dialogue_riddle_key(yt2_combat *combat,
+                                      unsigned int ascii,
+                                      yt2_room_present_fn present,
+                                      void *context)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+
+    combat_dialogue_riddle_arm(combat);
+    if (dialogue->state != YT2_DIALOGUE_RIDDLE) {
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_riddle_wait != 0) {
+        return combat_dialogue_riddle_wait_key(combat, present, context);
+    }
+    if (ascii == 0x1Bu) {
+        return combat_dialogue_riddle_done(combat, 0, present, context);
+    }
+    if (ascii == 0x0Du) {
+        yt2_dialogue_keyword keyword;
+        const char *answer;
+        unsigned int length = combat->dialogue_buy_len;
+        int match = 0;
+
+        if (combat->world != NULL && combat->room->party != NULL &&
+            yt2_dialogue_keyword_at(combat->world->bytes,
+                                    combat->world->size, dialogue,
+                                    dialogue->current,
+                                    &keyword) == YT2_STATUS_OK &&
+            (answer = yt2_dialogue_riddle_answer(keyword.type)) != NULL &&
+            strlen(answer) == length) {
+            match = 1;
+            for (unsigned int i = 0u; i < length; i++) {
+                char c = combat->dialogue_buy_text[i];
+
+                if (c >= 'a' && c <= 'z') {
+                    c = (char)(c - 'a' + 'A');
+                }
+                if (c != answer[i]) {
+                    match = 0;
+                    break;
+                }
+            }
+        }
+        combat->dialogue_riddle_wait = match ? 2 : 1;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (ascii == 0x08u) {
+        if (combat->dialogue_buy_len == 0u) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+        combat->dialogue_buy_len--;
+        combat->dialogue_buy_text[combat->dialogue_buy_len] = '\0';
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (ascii >= 0x20u && ascii <= 0x7Fu &&
+        combat->dialogue_buy_len < 34u &&
+        combat->dialogue_buy_len < sizeof(combat->dialogue_buy_text) - 1u) {
+        combat->dialogue_buy_text[combat->dialogue_buy_len++] = (char)ascii;
+        combat->dialogue_buy_text[combat->dialogue_buy_len] = '\0';
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (ascii >= 0x20u && ascii <= 0x7Fu) {
+        combat_sfx(combat, 3u);
+    }
+    return YT2_STATUS_OK;
+}
+
+/* Bonus click boxes (B1 table at 6528h): 1 title, 2 pool, 3 close,
+   4..9 attributes, 10..17 skills 0..7, 18..22 skills 8..12. */
+static const combat_box dialogue_bonus_boxes[] = {
+    {144, 215, 93, 99, 1},   {171, 188, 103, 109, 2}, {164, 197, 112, 121, 3},
+    {18, 60, 35, 43, 4},     {18, 60, 45, 53, 5},     {18, 60, 55, 63, 6},
+    {18, 60, 65, 73, 7},     {18, 60, 75, 83, 8},     {18, 60, 85, 93, 9},
+    {63, 133, 43, 49, 10},   {63, 133, 53, 59, 11},   {63, 133, 63, 69, 12},
+    {63, 133, 73, 79, 13},   {63, 133, 83, 89, 14},   {63, 133, 93, 99, 15},
+    {63, 133, 103, 109, 16}, {63, 133, 113, 119, 17}, {138, 220, 43, 49, 18},
+    {138, 220, 53, 59, 19},  {138, 220, 63, 69, 20},  {138, 220, 73, 79, 21},
+    {138, 220, 83, 89, 22},
+};
+
+/* Bonus close (pool spent): fall through to the plain train dismiss. */
+static int combat_dialogue_bonus_close(yt2_combat *combat,
+                                       yt2_room_present_fn present,
+                                       void *context);
+
+/* Train receipt dismissed (fn_0C1E9 WaitKey into the plain path;
+   the fn_09484 bonus-spend screen stays deferred). */
+static int combat_dialogue_train_dismiss(yt2_combat *combat,
+                                         yt2_room_present_fn present,
+                                         void *context)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+    yt2_dialogue_keyword keyword;
+
+    if (!dialogue->bonus_started) {
+        /* WaitKey into the fn_09484 bonus-spend screen. */
+        dialogue->bonus_started = 1;
+        combat->dialogue_bonus_open = 1;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    dialogue->train_receipt_visible = 0;
+    dialogue->train_cap_visible = 0;
+    dialogue->train_spells_visible = 0;
+    dialogue->train_congrats_visible = 0;
+    /* loc_0C21E: the bonus screen's side rows survive the dismiss
+       (no fn_06EA4 wipe until the next dispatch); the training
+       block painted at purchase is overwritten by them. */
+    dialogue->train_info_visible = 0;
+    dialogue->side_stats_visible = 1;
+    if (combat->world != NULL && combat->room->party != NULL &&
+        yt2_dialogue_keyword_at(combat->world->bytes, combat->world->size,
+                                dialogue, dialogue->current,
+                                &keyword) == YT2_STATUS_OK) {
+        yt2_dialogue_apply(combat->room->party, dialogue, &keyword,
+                           (combat->room->f5060 & 0x40u) != 0u);
+        yt2_dialogue_build_menu(combat->world->bytes, combat->world->size,
+                                combat->room->party, dialogue);
+        dialogue->state = (keyword.flags & 0x01u) != 0u
+                              ? YT2_DIALOGUE_WAIT_CLOSE
+                              : YT2_DIALOGUE_MENU;
+    } else {
+        dialogue->state = YT2_DIALOGUE_MENU;
+    }
+    combat_dialogue_save_party(combat);
+    return yt2_combat_repaint(combat, present, context);
+}
+
+static int combat_dialogue_bonus_close(yt2_combat *combat,
+                                       yt2_room_present_fn present,
+                                       void *context)
+{
+    combat->dialogue_bonus_open = 0;
+    /* sub_0CD36 copy-back (+ fn_17F4E skill set when pending). */
+    yt2_dialogue_bonus_copy_back(&combat->dialogue,
+                                 combat_dialogue_speaker(combat));
+    return combat_dialogue_train_dismiss(combat, present, context);
+}
+
+/* Bonus spend/refund click (fn_09484 loc_09598). */
+static int combat_dialogue_bonus_click(yt2_combat *combat, int id, int right,
+                                       yt2_room_present_fn present,
+                                       void *context)
+{
+    yt2_character *speaker = combat_dialogue_speaker(combat);
+    yt2_dialogue *dialogue = &combat->dialogue;
+
+    if (speaker == NULL) {
+        return YT2_STATUS_OK;
+    }
+    if (right) {
+        if (!yt2_dialogue_bonus_spend(dialogue, speaker, id, -1)) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+    } else {
+        if (dialogue->bonus_points == 0u) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+        if (!yt2_dialogue_bonus_spend(dialogue, speaker, id, 1)) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+    }
+    yt2_party_rederive(speaker);
+    combat_recompute(combat, speaker);
+    yt2_room_update_skill_flags(combat->room->party);
+    combat_dialogue_save_party(combat);
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* Challenge result dismissed (fn_0BCB3 WaitKey into loc_0BCE8). */
+static int combat_dialogue_challenge_dismiss(yt2_combat *combat,
+                                             yt2_room_present_fn present,
+                                             void *context)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+
+    if (combat->world != NULL && combat->room->party != NULL) {
+        yt2_dialogue_challenge_dismiss(combat->world->bytes,
+                                       combat->world->size,
+                                       combat->room->party, dialogue,
+                                       combat_dialogue_speaker(combat),
+                                       (combat->room->f5060 & 0x40u) != 0u);
+    } else {
+        dialogue->state = YT2_DIALOGUE_MENU;
+    }
+    combat_dialogue_save_party(combat);
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* loc_07EF3: F-key/portrait member over the dialogue — refresh the
+   eligibility arm for that member, restore the saved record paint,
+   and refresh the portrait strip with its border. */
+static int combat_dialogue_member_key(yt2_combat *combat, unsigned int member,
+                                      yt2_room_present_fn present,
+                                      void *context)
+{
+    yt2_party *party;
+    unsigned int slot;
+    int status;
+
+    if (combat->room == NULL || combat->room->party == NULL ||
+        combat->world == NULL || member == 0u || member > 4u) {
+        return YT2_STATUS_OK;
+    }
+    party = combat->room->party;
+    slot = party->assigned[member - 1u];
+    if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return YT2_STATUS_OK;
+    }
+    yt2_dialogue_refresh_eligibility(&combat->dialogue,
+                                     &party->roster[slot - 1u]);
+    yt2_dialogue_restore_saved(combat->world->bytes, combat->world->size,
+                               party, &combat->dialogue);
+    status = yt2_combat_repaint(combat, present, context);
+    if (status == YT2_STATUS_OK && present != NULL) {
+        yt2_room_paint_portraits(party, combat->pictures, combat->surface);
+        combat_paint_highlight_at(combat, member - 1u);
+        present(context);
+    }
+    if (combat->save != NULL && combat->save->bytes != NULL) {
+        yt2_party_write(combat->save->bytes + YT2_SAVE_PARTY_OFFSET,
+                        YT2_SAVE_PARTY_SIZE, party);
+    }
+    return status;
+}
+
+/* Dialogue input (fn_07C4A's loc_07E35 loop): digits select, ESC and
+   right-click select the last visible entry, any key advances the
+   opening wait and closes a flag-1 record afterwards. */
+static int combat_dialogue_key(yt2_combat *combat, unsigned int ascii,
+                               yt2_room_present_fn present, void *context)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+    unsigned int pick;
+
+    if (combat->dialogue_picker_open) {
+        if (ascii == 0x1Bu) {
+            return combat_dialogue_picker_cancel(combat, present, context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_bonus_open) {
+        /* fn_09484 closes on ESC/C only with the pool spent. */
+        if ((ascii == 0x1Bu || ascii == 'C') &&
+            dialogue->bonus_points == 0u) {
+            return combat_dialogue_bonus_close(combat, present, context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_buy_open) {
+        return combat_dialogue_buy_key(combat, ascii, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_RIDDLE) {
+        return combat_dialogue_riddle_key(combat, ascii, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_TRAIN_WAIT) {
+        return combat_dialogue_train_dismiss(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_CHALLENGE_WAIT) {
+        return combat_dialogue_challenge_dismiss(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_OPENING) {
+        yt2_dialogue_advance(dialogue);
+        combat_dialogue_after_present(combat);
+        combat_dialogue_save_party(combat);
+        if (combat_dialogue_post_arms(combat, present, context)) {
+            return YT2_STATUS_OK;
+        }
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_ARM_WAIT && combat->world != NULL &&
+        combat->room->party != NULL) {
+        yt2_dialogue_finish_arm(combat->world->bytes, combat->world->size,
+                                combat->room->party, dialogue,
+                                combat_dialogue_speaker(combat));
+        combat_dialogue_tail(combat);
+        combat_dialogue_save_party(combat);
+        if (combat_dialogue_post_arms(combat, present, context)) {
+            return YT2_STATUS_OK;
+        }
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_WAIT_CLOSE) {
+        combat->dialogue_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (ascii == 0x1Bu) {
+        pick = dialogue->visible_count;
+    } else if (ascii >= '1' && ascii <= '9') {
+        pick = ascii - '1' + 1u;
+    } else {
+        return YT2_STATUS_OK;
+    }
+    if (combat->world == NULL || combat->room->party == NULL ||
+        yt2_dialogue_select(combat->world->bytes, combat->world->size,
+                            combat->room->party, dialogue, pick,
+                            (combat->room->f5060 & 0x40u) != 0u,
+                            combat_dialogue_speaker(combat)) !=
+            YT2_STATUS_OK) {
+        return YT2_STATUS_OK;
+    }
+    if (dialogue->state == YT2_DIALOGUE_RIDDLE) {
+        combat_dialogue_riddle_arm(combat);
+        return yt2_combat_repaint(combat, present, context);
+    }
+    combat_dialogue_after_present(combat);
+    combat_dialogue_save_party(combat);
+    if (combat_dialogue_post_arms(combat, present, context)) {
+        return YT2_STATUS_OK;
+    }
+    {
+        int healed = dialogue->price_healed;
+        int status;
+
+        dialogue->price_healed = 0;
+        status = yt2_combat_repaint(combat, present, context);
+        if (healed && status == YT2_STATUS_OK && present != NULL) {
+            /* fn_171AE portrait refresh after the cure legs. */
+            yt2_room_paint_portraits(combat->room->party, combat->pictures,
+                                     combat->surface);
+            present(context);
+        }
+        return status;
+    }
+}
+
+static int combat_dialogue_click(yt2_combat *combat, int x, int y, int right,
+                                 yt2_room_present_fn present, void *context)
+{
+    yt2_dialogue *dialogue = &combat->dialogue;
+    unsigned int pick;
+
+    if (combat->dialogue_picker_open) {
+        unsigned int hit;
+
+        if (right) {
+            return combat_dialogue_picker_cancel(combat, present, context);
+        }
+        hit = chest_hit(chest_portraits, 4u, x, y);
+        if (hit == 0u) {
+            return YT2_STATUS_OK;
+        }
+        {
+            unsigned int member = (hit - 1u) / 10u + 1u;
+            unsigned int slot = combat->room->party->assigned[member - 1u];
+
+            if (slot == 0u) {
+                return YT2_STATUS_OK;
+            }
+            return combat_dialogue_picker_confirm(combat, slot, present,
+                                                  context);
+        }
+    }
+    if (combat->dialogue_bonus_open) {
+        unsigned int hit = chest_hit(dialogue_bonus_boxes, 22u, x, y);
+
+        if (hit == 3u) {
+            if (dialogue->bonus_points == 0u) {
+                return combat_dialogue_bonus_close(combat, present,
+                                                   context);
+            }
+            return YT2_STATUS_OK;
+        }
+        if (hit >= 4u) {
+            return combat_dialogue_bonus_click(combat, (int)hit, right,
+                                               present, context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_buy_open) {
+        /* The editor polls keys only; WaitKey (error) takes clicks. */
+        if (combat->dialogue_buy_error) {
+            combat->dialogue_buy_error = 0;
+            combat->dialogue_buy_len = 0u;
+            combat->dialogue_buy_text[0] = '\0';
+            return yt2_combat_repaint(combat, present, context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (dialogue->state == YT2_DIALOGUE_RIDDLE) {
+        combat_dialogue_riddle_arm(combat);
+        if (combat->dialogue_riddle_wait != 0) {
+            return combat_dialogue_riddle_wait_key(combat, present,
+                                                   context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (dialogue->state == YT2_DIALOGUE_TRAIN_WAIT) {
+        return combat_dialogue_train_dismiss(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_CHALLENGE_WAIT) {
+        return combat_dialogue_challenge_dismiss(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_OPENING) {
+        yt2_dialogue_advance(dialogue);
+        combat_dialogue_after_present(combat);
+        combat_dialogue_save_party(combat);
+        if (combat_dialogue_post_arms(combat, present, context)) {
+            return YT2_STATUS_OK;
+        }
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_ARM_WAIT && combat->world != NULL &&
+        combat->room->party != NULL) {
+        yt2_dialogue_finish_arm(combat->world->bytes, combat->world->size,
+                                combat->room->party, dialogue,
+                                combat_dialogue_speaker(combat));
+        combat_dialogue_tail(combat);
+        combat_dialogue_save_party(combat);
+        if (combat_dialogue_post_arms(combat, present, context)) {
+            return YT2_STATUS_OK;
+        }
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (dialogue->state == YT2_DIALOGUE_WAIT_CLOSE) {
+        combat->dialogue_open = 0;
+        combat->room->f5060 &= (uint16_t)~0x80u;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (right) {
+        /* B1 event 7 (right press) takes the ESC path. */
+        pick = dialogue->visible_count;
+    } else {
+        pick = chest_hit(dialogue_keyword_boxes, 10u, x, y);
+        if (pick == 0u) {
+            /* loc_07EAE: portrait strip clicks (BAA&1 gate). */
+            if ((dialogue->type_word & 1u) != 0u) {
+                unsigned int hit = chest_hit(chest_portraits, 4u, x, y);
+
+                if (hit != 0u) {
+                    return combat_dialogue_member_key(
+                        combat, (hit - 1u) / 10u + 1u, present, context);
+                }
+            }
+            return YT2_STATUS_OK;
+        }
+    }
+    if (combat->world == NULL || combat->room->party == NULL ||
+        yt2_dialogue_select(combat->world->bytes, combat->world->size,
+                            combat->room->party, dialogue, pick,
+                            (combat->room->f5060 & 0x40u) != 0u,
+                            combat_dialogue_speaker(combat)) !=
+            YT2_STATUS_OK) {
+        return YT2_STATUS_OK;
+    }
+    if (dialogue->state == YT2_DIALOGUE_RIDDLE) {
+        combat_dialogue_riddle_arm(combat);
+        return yt2_combat_repaint(combat, present, context);
+    }
+    combat_dialogue_after_present(combat);
+    combat_dialogue_save_party(combat);
+    if (combat_dialogue_post_arms(combat, present, context)) {
+        return YT2_STATUS_OK;
+    }
+    {
+        int healed = dialogue->price_healed;
+        int status;
+
+        dialogue->price_healed = 0;
+        status = yt2_combat_repaint(combat, present, context);
+        if (healed && status == YT2_STATUS_OK && present != NULL) {
+            /* fn_171AE portrait refresh after the cure legs. */
+            yt2_room_paint_portraits(combat->room->party, combat->pictures,
+                                     combat->surface);
+            present(context);
+        }
+        return status;
+    }
+}
+
+/* Talk-cell open (loc_004C5): speaker!=0 headers first run the
+   translator pick (fn_0C956 prompt, dialog 11) unless a fit saved
+   translator exists in active[3].  Returns 1 when handled. */
+static int combat_dialogue_try_open(yt2_combat *combat, unsigned int npc,
+                                    int *paint)
+{
+    int speaker = yt2_dialogue_speaker_word(combat->world->bytes,
+                                            combat->world->size, npc);
+
+    if (speaker < 0) {
+        return 0;
+    }
+    if (speaker != 0) {
+        int saved = yt2_dialogue_translator_saved(combat->room->party);
+
+        if (saved < 0) {
+            combat_sfx(combat, 3u);
+        }
+        if (saved <= 0) {
+            combat->dialogue_pending_npc = npc;
+            combat->dialogue_picker_open = 1;
+            combat->dialogue_picker_translate = 1;
+            combat->chest_side_panel_lines = 0u;
+            *paint = 1;
+            return 1;
+        }
+        if (yt2_dialogue_open(combat->world->bytes, combat->world->size,
+                              combat->room->party, npc,
+                              &combat->dialogue) != YT2_STATUS_OK) {
+            return 0;
+        }
+        combat->dialogue.translator_slot = (unsigned int)saved;
+        combat->dialogue_open = 1;
+        combat->room->f5060 |= 0x80u;
+        combat->chest_side_panel_lines = 0u;
+        *paint = 1;
+        return 1;
+    }
+    if (yt2_dialogue_open(combat->world->bytes, combat->world->size,
+                          combat->room->party, npc,
+                          &combat->dialogue) != YT2_STATUS_OK) {
+        return 0;
+    }
+    combat->dialogue_open = 1;
+    combat->room->f5060 |= 0x80u;
+    combat->chest_side_panel_lines = 0u;
+    *paint = 1;
+    return 1;
 }
 
 /* SPACE search without the present (shared by the key and the
@@ -5892,8 +7005,13 @@ static int chest_search_action(yt2_combat *combat, int *paint)
         return YT2_STATUS_OK;
     }
     if ((w1 & 0x8000u) == 0u) {
-        /* Transfers/talk/stairs (0x2000/0x1000/0x400):
-           deferred, silent like a door search. */
+        if ((w1 & 0x1000u) != 0u && combat->world != NULL &&
+            combat->room->party != NULL &&
+            combat_dialogue_try_open(combat, w2, paint)) {
+            return YT2_STATUS_OK;
+        }
+        /* Transfers/stairs (0x2000/0x400): deferred, silent like a
+           door search. */
         return YT2_STATUS_OK;
     }
     if (chest_load(combat, w2) != YT2_STATUS_OK) {
@@ -5926,6 +7044,12 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
             return combat_sheet_close(combat, present, context);
         }
         return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_open && combat->pack_open == 0u &&
+        !combat->dialogue_object) {
+        /* The dialogue modal owns input (fn_07C4A loop); a pack or
+           chest-object modal opened over it owns input instead. */
+        return combat_dialogue_key(combat, ascii, present, context);
     }
     if (combat->pack_open != 0u) {
         /* The pack UI owns input (B1 fn_08763): P closes, 1-4 member
@@ -6095,6 +7219,27 @@ int yt2_combat_fkey(yt2_combat *combat, unsigned int number,
     combat->member_page = 0;
     if (number == 0u || number > 4u) {
         return YT2_STATUS_ERROR;
+    }
+    if (combat->dialogue_picker_open) {
+        unsigned int slot = combat->room->party != NULL
+                                ? combat->room->party->assigned[number - 1u]
+                                : 0u;
+
+        if (slot == 0u) {
+            return YT2_STATUS_OK;
+        }
+        return combat_dialogue_picker_confirm(combat, slot, present,
+                                              context);
+    }
+    if (combat->dialogue_bonus_open) {
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_open && !combat->dialogue_object &&
+        combat->pack_open == 0u &&
+        (combat->dialogue.type_word & 1u) != 0u &&
+        combat->dialogue.state == YT2_DIALOGUE_MENU) {
+        /* loc_07FE5: F1-F4 over the dialogue keyword loop. */
+        return combat_dialogue_member_key(combat, number, present, context);
     }
     if (combat->sheet_open != 0u) {
         /* The sheet switches members (B1 loc_0978D); empty slots
@@ -6470,7 +7615,17 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
     if (combat->sheet_open != 0u) {
         return combat_sheet_click(combat, x, y, right, present, context);
     }
-    if (combat->pack_open != 0u) {
+    if (combat->dialogue_open && combat->pack_open == 0u &&
+        !combat->dialogue_object) {
+        return combat_dialogue_click(combat, x, y, right, present, context);
+    }
+    if (combat->pack_open != 0u &&
+        !(combat->chest_open && !right &&
+          chest_hit(chest_regions, 6u, x, y) == 5u &&
+          chest_hit(chest_loot_cells, 8u, x, y) != 0u)) {
+        /* B1 nests the pack loop (fn_08763) inside the chest loop
+           (fn_073E3): chest loot cells stay clickable with the
+           pack open; everything else belongs to the pack. */
         return combat_pack_click(combat, x, y, right, present, context);
     }
     if ((combat->room->f5064 & 0x1000u) != 0u && !combat->chest_open &&

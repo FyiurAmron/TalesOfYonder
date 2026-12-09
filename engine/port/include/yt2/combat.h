@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "yt2/dialogue.h"
 #include "yt2/paperdoll.h"
 #include "yt2/items.h"
 #include "yt2/party.h"
@@ -242,6 +243,33 @@ typedef struct yt2_combat {
        member (B1 v_50C0) is 1..4 while open. */
     unsigned int pack_open;
     unsigned int pack_current;
+    /* Dialogue modal (fn_07C4A): nonzero while a talk session runs;
+       the session state lives in dialogue. */
+    int dialogue_open;
+    yt2_dialogue dialogue;
+    /* Pack-over-dialogue mode (v_5060 bits): 0 none, 4 repair,
+       8 enhance (fn_0B25A/fn_0B195). */
+    unsigned int dialogue_pack_mode;
+    int sell_journal_valid; /* fn_0B30B sell undo journal (5100/5104/5106) */
+    unsigned int sell_journal_id;
+    unsigned int sell_journal_count;
+    unsigned int sell_journal_weight;
+    uint32_t sell_journal_price;
+    /* Buy arm (fn_0B00F): quantity entry over the dialogue. */
+    int dialogue_buy_open;
+    int dialogue_buy_error;
+    unsigned int dialogue_buy_type;
+    char dialogue_buy_text[36];
+    unsigned int dialogue_buy_len;
+    /* Riddle editor (fn_0A6BC) shares the buy text buffer (sized for
+       its 34-char line; the buy editor caps at 11). */
+    int dialogue_object; /* chest modal opened by a dialogue record */
+    int dialogue_picker_open; /* fn_0B383 member picker (dialog 10) */
+    int dialogue_bonus_open; /* fn_09484 bonus-spend screen */
+    int dialogue_picker_translate; /* picker is the translator (dialog 11) */
+    unsigned int dialogue_pending_npc; /* speaker!=0 open awaiting pick */
+    int dialogue_riddle_open;
+    int dialogue_riddle_wait; /* 0 none, 1 wrong-answer wait, 2 right */
     /* Pack-open panel stash (B1 pushes 946F&0x7000 around fn_08763). */
     uint16_t panel_saved_pack;
     int panel_saved_pack_valid;
@@ -270,7 +298,6 @@ typedef struct yt2_combat {
        save index (v_9053, set by every taken/unlock access). */
     uint16_t chest_instance_next;
     uint16_t chest_save_index;
-    int dialogue_picker_open;
     int dialogue_picker_itemuse;
     unsigned int dialogue_picker_item;
 } yt2_combat;

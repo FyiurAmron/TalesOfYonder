@@ -15,9 +15,10 @@
 #define PARTY_HEADER_MONTH 0x9Eu
 #define PARTY_HEADER_YEAR 0xA0u
 #define PARTY_HEADER_SCENE 0xA2u
-#define PARTY_HEADER_TRANSFER_FLAGS 0x1Au
 #define PARTY_HEADER_ACTIVE 0xA4u
 #define PARTY_HEADER_POOL 0x11Au
+#define PARTY_HEADER_QUEST_FLAGS 0xD2u
+#define PARTY_HEADER_TRANSFER_FLAGS 0x1Au
 #define PARTY_HEADER_ASSIGNED 0x1ECu
 #define PARTY_HEADER_EXPLORE_FLAGS 0x20u
 #define PARTY_HEADER_MUSIC_ID 0x52u
@@ -63,6 +64,7 @@
 #define CHARACTER_STAGE_1 0x1A2u
 #define CHARACTER_STAGE_2 0x1C8u
 #define CHARACTER_WEAR 0xBEu
+#define CHARACTER_SKILL_FLAGS 0x10Cu
 
 /* Stat block offsets. */
 #define STAT_STRENGTH 0x00u
@@ -257,6 +259,10 @@ static void parse_character(const uint8_t *slot, yt2_character *character)
         }
     }
     character->overlay = yt2_read_u16(slot + CHARACTER_OVERLAY);
+    for (unsigned int i = 0u; i < 6u; i++) {
+        character->skill_flags[i] =
+            yt2_read_u16(slot + CHARACTER_SKILL_FLAGS + i * 2u);
+    }
     for (unsigned int wear = 0; wear < 3u; wear++) {
         character->wear[wear] =
             yt2_read_u16(slot + CHARACTER_WEAR + wear * 2u);
@@ -281,8 +287,21 @@ int yt2_party_parse(const uint8_t *block, size_t size, yt2_party *party)
     party->month = yt2_read_u16(block + PARTY_HEADER_MONTH);
     party->year = yt2_read_u16(block + PARTY_HEADER_YEAR);
     party->scene = yt2_read_u16(block + PARTY_HEADER_SCENE);
-    party->transfer_flags = yt2_read_u16(block + PARTY_HEADER_TRANSFER_FLAGS);
     party->explore_flags = yt2_read_u16(block + PARTY_HEADER_EXPLORE_FLAGS);
+    party->transfer_flags = yt2_read_u16(block + PARTY_HEADER_TRANSFER_FLAGS);
+    for (unsigned int i = 0u; i < 3u; i++) {
+        party->equip_counts[i] =
+            yt2_read_u16(block + 0x26u + i * 4u);
+    }
+    party->keyring_bits = yt2_read_u16(block + 0x22u);
+    memcpy(party->gold, block + 0xB4u, 4u);
+    memcpy(party->ore, block + 0xB8u, 4u);
+    memcpy(party->nuore, block + 0xBCu, 4u);
+    party->hdr50 = yt2_read_u16(block + 0x50u);
+    party->hdr54 = yt2_read_u16(block + 0x54u);
+    for (unsigned int i = 0u; i < 6u; i++) {
+        party->ward_timers[i] = yt2_read_u16(block + 0x34u + i * 2u);
+    }
     party->music_id = yt2_read_u16(block + PARTY_HEADER_MUSIC_ID);
     party->sound_state = yt2_read_u16(block + PARTY_HEADER_SOUND_STATE);
     party->mean_mapping = yt2_read_u16(block + PARTY_HEADER_MEAN_MAPPING);
@@ -292,6 +311,10 @@ int yt2_party_parse(const uint8_t *block, size_t size, yt2_party *party)
     for (unsigned int index = 0; index < YT2_PARTY_ACTIVE_MAX; index++) {
         party->active[index] =
             yt2_read_u16(block + PARTY_HEADER_ACTIVE + index * 2u);
+    }
+    for (unsigned int index = 0; index < YT2_QUEST_FLAG_WORDS; index++) {
+        party->quest_flags[index] =
+            yt2_read_u16(block + PARTY_HEADER_QUEST_FLAGS + index * 2u);
     }
     for (unsigned int index = 0; index < YT2_POOL_SLOTS; index++) {
         const uint8_t *item = block + PARTY_HEADER_POOL + index * 4u;
@@ -443,6 +466,13 @@ static void write_character(uint8_t *slot, const yt2_character *character)
         }
     }
     yt2_write_u16(slot + CHARACTER_OVERLAY, character->overlay);
+    /* Skill word 6 aliases carried_weight at +0x118 in the file
+       layout (sub_17F7E bank); carried_weight, written above, is
+       canonical here so the stale mirrored word cannot clobber it. */
+    for (unsigned int i = 0u; i < 6u; i++) {
+        yt2_write_u16(slot + CHARACTER_SKILL_FLAGS + i * 2u,
+                      character->skill_flags[i]);
+    }
     for (unsigned int wear = 0; wear < 3u; wear++) {
         yt2_write_u16(slot + CHARACTER_WEAR + wear * 2u,
                       character->wear[wear]);
@@ -463,8 +493,20 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
     yt2_write_u16(block + PARTY_HEADER_MONTH, party->month);
     yt2_write_u16(block + PARTY_HEADER_YEAR, party->year);
     yt2_write_u16(block + PARTY_HEADER_SCENE, party->scene);
-    yt2_write_u16(block + PARTY_HEADER_TRANSFER_FLAGS, party->transfer_flags);
     yt2_write_u16(block + PARTY_HEADER_EXPLORE_FLAGS, party->explore_flags);
+    yt2_write_u16(block + PARTY_HEADER_TRANSFER_FLAGS, party->transfer_flags);
+    for (unsigned int i = 0u; i < 3u; i++) {
+        yt2_write_u16(block + 0x26u + i * 4u, party->equip_counts[i]);
+    }
+    yt2_write_u16(block + 0x22u, party->keyring_bits);
+    memcpy(block + 0xB4u, party->gold, 4u);
+    memcpy(block + 0xB8u, party->ore, 4u);
+    memcpy(block + 0xBCu, party->nuore, 4u);
+    yt2_write_u16(block + 0x50u, party->hdr50);
+    yt2_write_u16(block + 0x54u, party->hdr54);
+    for (unsigned int i = 0u; i < 6u; i++) {
+        yt2_write_u16(block + 0x34u + i * 2u, party->ward_timers[i]);
+    }
     yt2_write_u16(block + PARTY_HEADER_MUSIC_ID, party->music_id);
     yt2_write_u16(block + PARTY_HEADER_SOUND_STATE, party->sound_state);
     yt2_write_u16(block + PARTY_HEADER_MEAN_MAPPING, party->mean_mapping);
@@ -474,6 +516,10 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
     for (unsigned int index = 0; index < YT2_PARTY_ACTIVE_MAX; index++) {
         yt2_write_u16(block + PARTY_HEADER_ACTIVE + index * 2u,
                       party->active[index]);
+    }
+    for (unsigned int index = 0; index < YT2_QUEST_FLAG_WORDS; index++) {
+        yt2_write_u16(block + PARTY_HEADER_QUEST_FLAGS + index * 2u,
+                      party->quest_flags[index]);
     }
     for (unsigned int index = 0; index < YT2_POOL_SLOTS; index++) {
         uint8_t *item = block + PARTY_HEADER_POOL + index * 4u;
@@ -524,7 +570,7 @@ unsigned int yt2_party_find_map(const yt2_party *party, unsigned int id)
 }
 
 /* fn_0CE82 container recursion (sub_0CF91 -> sub_0D016 ->
-   sub_0D08E): scan one store's 8 cells until the first empty one,
+   sub_0D08E): scan one store's 8 cells, skipping empty cells,
    descending into container cells while depth < 3. */
 static int party_bag_scan(const yt2_party *party, const yt2_items *items,
                           uint8_t *stores, size_t stores_size,
@@ -707,4 +753,104 @@ unsigned int yt2_party_bag_count(const yt2_party *party,
         }
     }
     return total;
+}
+
+/* fn_0B4EE level thresholds (DGROUP:0x92C7, 25 BCD dwords, little-endian
+   byte order as stored). */
+static const uint8_t party_xp_table[25][4] = {
+    {0x00u, 0x00u, 0x06u, 0x80u}, {0x00u, 0x00u, 0x18u, 0x50u},
+    {0x00u, 0x00u, 0x26u, 0x00u}, {0x00u, 0x00u, 0x55u, 0x00u},
+    {0x00u, 0x01u, 0x00u, 0x00u}, {0x00u, 0x01u, 0x70u, 0x00u},
+    {0x00u, 0x02u, 0x60u, 0x00u}, {0x00u, 0x04u, 0x95u, 0x00u},
+    {0x00u, 0x07u, 0x97u, 0x00u}, {0x00u, 0x12u, 0x50u, 0x00u},
+    {0x00u, 0x21u, 0x90u, 0x00u}, {0x00u, 0x34u, 0x00u, 0x00u},
+    {0x00u, 0x46u, 0x00u, 0x00u}, {0x00u, 0x66u, 0x00u, 0x00u},
+    {0x00u, 0x80u, 0x00u, 0x00u}, {0x00u, 0x92u, 0x00u, 0x00u},
+    {0x01u, 0x10u, 0x00u, 0x00u}, {0x01u, 0x21u, 0x00u, 0x00u},
+    {0x01u, 0x35u, 0x00u, 0x00u}, {0x01u, 0x64u, 0x00u, 0x00u},
+    {0x01u, 0x82u, 0x00u, 0x00u}, {0x01u, 0x96u, 0x00u, 0x00u},
+    {0x02u, 0x09u, 0x00u, 0x00u}, {0x02u, 0x35u, 0x00u, 0x00u},
+    {0x02u, 0x62u, 0x00u, 0x00u},
+};
+
+static int party_bcd_compare(const uint8_t *left, const uint8_t *right)
+{
+    /* fn_09B1C order: byte 0 (most significant BCD pair) first. */
+    for (int index = 0; index < 4; index++) {
+        if (left[index] != right[index]) {
+            return left[index] > right[index] ? 1 : -1;
+        }
+    }
+    return 0;
+}
+
+void yt2_party_level_ready(yt2_character *member)
+{
+    uint8_t xp[4];
+    unsigned int level;
+
+    if (member == NULL) {
+        return;
+    }
+    member->ready = 0u;
+    if ((member->status & 0x1C40u) != 0u) {
+        return;
+    }
+    xp[0] = (uint8_t)(member->experience & 0xFFu);
+    xp[1] = (uint8_t)((member->experience >> 8) & 0xFFu);
+    xp[2] = (uint8_t)((member->experience >> 16) & 0xFFu);
+    xp[3] = (uint8_t)((member->experience >> 24) & 0xFFu);
+    level = member->level;
+    if (level == 0u || level > 25u) {
+        return;
+    }
+    /* fn_0B4EE: below the current level's threshold is not ready;
+       otherwise ready is the first level above current whose
+       threshold is >= XP (strictly-greater loop, table-end cap
+       at level 26). */
+    if (party_bcd_compare(xp, party_xp_table[level - 1u]) < 0) {
+        return;
+    }
+    for (;;) {
+        level++;
+        if (level >= 26u) {
+            break;
+        }
+        if (party_bcd_compare(xp, party_xp_table[level - 1u]) <= 0) {
+            break;
+        }
+    }
+    if (level > member->level) {
+        member->ready = (uint16_t)level;
+    }
+}
+
+/* fn_0AB61: rederive capacity and base combat bonuses. */
+void yt2_party_rederive(yt2_character *member)
+{
+    unsigned int str = member->current.attributes.strength;
+    unsigned int dex = member->current.attributes.dexterity;
+    unsigned int max_str = member->maximum.attributes.strength;
+    unsigned int max_dex = member->maximum.attributes.dexterity;
+
+    member->current.combat.carry_capacity = (uint16_t)(str * 10u);
+    member->maximum.combat.carry_capacity = (uint16_t)(max_str * 10u);
+    member->base[3] = 0u;
+    member->base[4] = 0u;
+    member->max_base[3] = 0u;
+    member->max_base[4] = 0u;
+    if (str > 0x48u) {
+        member->base[3] = (uint16_t)(((str - 0x48u) * 20u + 50u) / 100u);
+    }
+    if (dex > 0x48u) {
+        member->base[4] = (uint16_t)(((dex - 0x48u) * 20u + 50u) / 100u);
+    }
+    if (max_str > 0x48u) {
+        member->max_base[3] =
+            (uint16_t)(((max_str - 0x48u) * 20u + 50u) / 100u);
+    }
+    if (max_dex > 0x48u) {
+        member->max_base[4] =
+            (uint16_t)(((max_dex - 0x48u) * 20u + 50u) / 100u);
+    }
 }

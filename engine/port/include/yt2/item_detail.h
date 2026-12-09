@@ -83,4 +83,8 @@ const uint8_t *yt2_item_adds(const yt2_items *items, const uint8_t *record);
 /* Plain %u with thousands commas (fn_08070 + fn_15A06). */
 void yt2_item_format_commas(char *buffer, size_t size, unsigned int value);
 
+/* fn_08070 + fn_15A22 + fn_062EE chain (decimal before last places). */
+void yt2_item_format_decimal(char *buffer, size_t size, unsigned int value,
+                             unsigned int places);
+
 #endif /* YT2_ITEM_DETAIL_H */

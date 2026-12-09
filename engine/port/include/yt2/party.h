@@ -115,6 +115,9 @@ typedef struct yt2_container_stage {
 #define YT2_BUFF_SLOTS 9u
 #define YT2_TRANSPORT_SLOTS 4u
 #define YT2_POOL_SLOTS 6u
+/* Quest-flag bit bank (DGROUP 9521h, party block +0xD2; fn_17F56/17F3A/
+   17F6E): 32 words, 512 flags (the dialogue data reaches 183). */
+#define YT2_QUEST_FLAG_WORDS 32u
 
 typedef struct yt2_character {
     char name[YT2_CHARACTER_NAME_SIZE]; /* always NUL-terminated */
@@ -149,6 +152,12 @@ typedef struct yt2_character {
     uint16_t flags;
     yt2_container_stage stage[YT2_CONTAINER_SLOTS];
     uint16_t overlay; /* +0x15E: 0x8000 paints the skull overlay */
+    /* Skill-flag bit bank (+0x10C, fn_17F66 test by sub_17F7E):
+       dialogue eligibility arms test header skill words here.
+       Six words fit before carried_weight at +0x118; B1's word 6
+       (flags 97..112) aliases that word, which dialogue.c mirrors
+       against carried_weight instead of a seventh bank word. */
+    uint16_t skill_flags[6];
     /* Weapon wear counters (fn_0AD9D): +0xBE missile (cap 0x78),
        +0xC0 melee (cap 0x50), +0xC2 spell (cap 0x14).  Past the cap the
        weapon rolls breakage (rand 1000 under the param-row threshold
@@ -190,14 +199,28 @@ typedef struct yt2_party {
     uint16_t assigned[YT2_PARTY_ASSIGNED_MAX];
     unsigned int roster_count; /* non-empty roster slots */
     yt2_character roster[YT2_ROSTER_SLOTS];
-    uint16_t transfer_flags;
-    /* Party purse (DGROUP 0x9503/0x9507/0x950B): 4-byte BCD each,
-       credited by chest takes (fn_09B02). Vanilla keeps it in
-       DGROUP only; no CURGAME chunk holds it, so parse zeroes it
-       and write leaves it alone. Embark/setup sets the purse. */
+    /* Party purse (DGROUP 0x9503/0x9507/0x950B = block +0xB4/+0xB8/
+       +0xBC): 4-byte BCD each, credited by chest takes (fn_09B02).
+       The purse lives in the party block itself, so parse and
+       write carry it like any other header field. */
     uint8_t gold[4];
     uint8_t ore[4];
     uint8_t nuore[4];
+    /* Header 0x26/0x2A/0x2E: equipped toll-item counts (9475h/79h/7Bh). */
+    uint16_t equip_counts[3];
+    /* Header 0x1A: v_9469 transfer/equipment bits (DGROUP-live). */
+    uint16_t transfer_flags;
+    /* Header 0x22: v_9471 keyring bits accumulated from picked-up
+       key items 0x21..0x2E (fn_1C09C). */
+    uint16_t keyring_bits;
+    /* Header 0x50/0x54: opaque words the mark/return leg saves. */
+    uint16_t hdr50;
+    uint16_t hdr54;
+    /* Header 0x34..0x3E: ward timers (v_9483..948D, slots 1..6);
+       sub_1002E ticks them down on the room clock. */
+    uint16_t ward_timers[6];
+    /* Header 0xD2: the quest-flag bit bank (DGROUP 9521h). */
+    uint16_t quest_flags[YT2_QUEST_FLAG_WORDS];
 } yt2_party;
 
 const char *yt2_class_name(yt2_class class_id);
@@ -217,20 +240,6 @@ void yt2_party_parse_character(const uint8_t *slot, yt2_character *character);
  * is byte-identical.  Fields the model does own are replaced from `party`.
  */
 int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party);
-int yt2_party_bag_find_store(yt2_party *party, const yt2_items *items,
-                             uint8_t *stores, size_t stores_size,
-                             unsigned int store_index, unsigned int id,
-                             uint16_t **cell_id, uint16_t **cell_count,
-                             unsigned int *member_slot,
-                             unsigned int roster_slot);
-int yt2_party_bag_find(yt2_party *party, const yt2_items *items,
-                       uint8_t *stores, size_t stores_size,
-                       unsigned int id, uint16_t **cell_id,
-                       uint16_t **cell_count, unsigned int *member_slot);
-unsigned int yt2_party_bag_count(const yt2_party *party,
-                                   const yt2_items *items,
-                                   const uint8_t *stores,
-                                   size_t stores_size, unsigned int id);
 
 /*
  * B1's fn_0CE82 held-item lookup: the M/W/K/T key handlers run
@@ -243,5 +252,40 @@ unsigned int yt2_party_bag_count(const yt2_party *party,
  * every reachable save).
  */
 unsigned int yt2_party_find_map(const yt2_party *party, unsigned int id);
+
+/*
+ * fn_0CE82 container leg (sub_0CF91/sub_0D016/sub_0D08E): search
+ * assigned members' container stores (pack and equipment bags,
+ * depth <= 3, skipping empty cells in each store) for
+ * id. On a hit, the cell pointers address the store cell words
+ * inside the stores region and *member_slot is the owning roster
+ * slot. stores points at the save store region base.
+ */
+/* Single-store container scan (sub_0CF91 one level of the walk):
+   search one store (depth <= 3) for id. */
+int yt2_party_bag_find_store(yt2_party *party, const yt2_items *items,
+                             uint8_t *stores, size_t stores_size,
+                             unsigned int store_index, unsigned int id,
+                             uint16_t **cell_id, uint16_t **cell_count,
+                             unsigned int *member_slot,
+                             unsigned int roster_slot);
+
+int yt2_party_bag_find(yt2_party *party, const yt2_items *items,
+                       uint8_t *stores, size_t stores_size,
+                       unsigned int id, uint16_t **cell_id,
+                       uint16_t **cell_count, unsigned int *member_slot);
+
+/* Container-leg total for id (fn_0CE82-range counting): sums the
+   counts of every matching cell at every depth. */
+unsigned int yt2_party_bag_count(const yt2_party *party,
+                                 const yt2_items *items,
+                                 const uint8_t *stores,
+                                 size_t stores_size, unsigned int id);
+
+/* fn_0AB61: rederive capacity and base combat bonuses. */
+void yt2_party_rederive(yt2_character *member);
+
+/* fn_0B4EE: ready the next level when XP crosses its threshold. */
+void yt2_party_level_ready(yt2_character *member);
 
 #endif /* YT2_PARTY_H */

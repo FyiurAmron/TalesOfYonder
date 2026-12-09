@@ -73,10 +73,14 @@ deliverable, next), host boundary = M9, **C# = M10** (the real forward effort).
   in: the full monster melee pipeline (effect roll, all three calc arms, applier
   with HP/SP/purse/ stat/equipment legs, SFX, portrait blits, death, wipe with
   menu 0x70 + load), v_50CC weapon codes with fumble effects, plus S-missile
-  flight (staging, per-band M7 flight, erase, bbox-exact vs B1). Dialogue is
-  scouted (cells, modal frames, text/keyword format, file-15 NPC layout,
-  `fn_07C4A` dispatch map). Next is the dialogue/NPC engine (modal, pager,
-  keywords, shops/train, effects), then monster missile flight, the C cast UI,
+  flight (staging, per-band M7 flight, erase, bbox-exact vs B1). Dialogue
+  plain-talk is in (`engine/port/src/dialogue.c`: file-15 loader, quest-flag
+  bank in the party block, portrait+text+keyword modal over `fn_07C4A`,
+  digits/ESC/clicks, apply effects; governor flow unit-pinned and live-probed).
+  The `fn_0CB2A` eligibility arm and tail stat/XP grants are in.
+  Pending dialogue polish: none outstanding. (Shop buy topics ride the object
+  modal with stock chest records — verified live at the armor shop.)
+  Next is the remaining explore inputs and M9/M10 scoping,
   the P sheet UI, 1-4/portrait inspect, and the remaining explore inputs (icon
   row, message link, modal right-click, transfer/stairs arms). Animation timing
   is in (DelayTicks pacing, idle re-render, side panel exclusion). Every slice

@@ -3802,6 +3802,370 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     (drop/insert/open/close/effect); live KEEP persists the bag store + effect;
     unit, port-combat, replay, sshot green. B1 oracle note: scripted `move`+park
     clicks flake; `abs` clicks + roll-prefix timing are reliable.
+- 2026-12-08 — M8/B2 dialogue plain-talk slice (fn_07C4A over file 15):
+  - **loader**: WORLD file-15 streams named in `world.h` from the DGROUP
+    base dwords (CE93h headers 0x167822/40, CE97h keywords 0x168F92/58,
+    CE9Fh text 0x17725C/34); `dialogue.c` parses header/keywords/text
+    (header: pic, speaker, kw count/start, text count/start, three
+    portrait quest words, item word at +0x20).
+  - **quest bank**: `yt2_party.quest_flags[32]` at block +0xD2 (DGROUP
+    9521h; fn_17F6E/17F56/17F3A bit order), parsed/written with the party
+    block (data reaches flag 183; bank room to the pool at +0x11A is 36
+    words). Dialogue flag words v_0BA6/v_0BA8 stay session-local.
+  - **modal**: SPACE/right-click on a 0x1000 talk cell opens it;
+    fn_0C956 opening-record choice (first set portrait quest word picks
+    records 2/3/4, else 1), fn_0BC0E apply (BA6/BA8 save/restore on
+    flags 0x20/0x10, clear/set, quest effects gated by f5060&0x40 for
+    flag-2 records), sub_0B8DE visibility (BA6/BA8 masks + signed quest
+    requires). Paint mirrors fn_0B971/sub_0BB5C/fn_0B9B4: group-1 pic 3
+    frame (15,23), group-7 portrait (21,31), text (22,67) color 0x0D,
+    keywords x58/x142 y32+6n color 0x8A; the opening wait hides keywords
+    until any key/click (fn_0B7A4), digits 1-9 and clicks (645Eh rects)
+    select, ESC/right-click select the last visible entry, flag-1 records
+    wait for any key to close. Repaints retain the view (stale) while open.
+  - **deferred**: shop/train/special arms (fn_0C05A/0C1E9/0C64F/0BF67/
+    0BCB3 and the fn_0A6BC/fn_0B383 object arms), the fn_0CB2A WaitKey arm
+    (record flag 0x800) and fn_073E3 modal (flag 0x1000) — those records
+    paint text/menu plain; speaker-tier font banks (fn_0CBFD/fn_19010,
+    headers with speaker != 0) paint bank 0; F1-F4 over dialogue ignored.
+  - **evidence**: `test_dialogue` plants the governor's 15 records and
+    pins the conversation (HELLO sets BA6 0x88C0 + quest 13; menu
+    HELLO-2/BLACKWING/PORT HOPE/BYE; BLACKWING -> NUORE sets quest 94;
+    BYE waits-close; paint rects). Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`. Live probe
+    (enhanced boot from the sshot save at (166,36) facing the governor,
+    SPACE/advance/'2'/ESC/close): dialogue frames decode from
+    OUTPUT.BIN with box text present. B1 pixel comparison still TODO
+    (no garden sshot step yet).
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue arms: fn_0CB2A eligibility + tail grants:
+  - **fn_0CB2A** (record flag 0x800): type word kept (v_0BAA), WaitKey
+    arm state (text only until any key/click), eligibility by type:
+    fn_0B810 train (status 0x40 -> 0x2000, 0xFF80 -> 0x4000, HP deficit
+    -> 0x8000, count gates 0x0200/0x1000), fn_0B8A3 level-ready (0x4000),
+    fn_0B86B/fn_0B7DD skill-known (0x0400/0x0800, member bank at slot
+    +0x10C — new `skill_flags[7]` parse/write; header word +0x1A).
+    Type&0x3000 path rebuilds the menu pre-arm, then fn_195DA recomputes
+    flags_a/b after that present (type&1 records plus flag-8 records
+    sharing an icon_sel bit); the 3000&1000 member-page paint stays
+    deferred. Opening flag-0x800 records enter the arm wait at open.
+  - **tail grants**: fn_0B588 stat (header +12 flag/+14 slot offset/
+    +16 amount; caps 999, HP/MP 9999; per-member fn_0AB61 rederive —
+    moved to `yt2_party_rederive`; receipt stat name + "+N" commas) and
+    fn_0B6C3 XP (BCD at +0x14, per-member BCD add + fn_0B4EE via the
+    shared 25-entry `yt2_party_level_ready`; receipt EXPERIENCE:).
+    Receipts paint at (240,96)/(240,102) in the dialogue repaint.
+  - **evidence**: synthetic NPCs pin the train arm (0xD000, menu),
+    fn_195DA (0x0200), skill arm both ways, stat grant (STR 50->55,
+    once-only) and XP grant (+1,000 BCD, no ready at level 1).
+    Gates: `yt2p-tests: OK`, `port: OK`, `port-combat/cancel/input/
+    live: OK`, `replay: OK`; live governor probe still frames dialogue.
+  - **still deferred**: shop/train UIs, fn_073E3 object modal
+    (flags 0x1000/0x8000, incl. governor KEY), pack arms (0x100/0x40),
+    buy arm fn_0B00F (0x80), speaker-tier fonts, F1-F4 over dialogue.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue pack arms (fn_0B195/fn_0B25A over fn_08763):
+  - Records with flag 0x100 (enhance, mode 8) or 0x40 (repair, mode 4),
+    dispatched after apply/eligibility/tail like B1's loc_07DE3 tail,
+    now open the pack UI over the dialogue (all panes, fn_08668 entry
+    paint via the existing pack open). The mode is recorded on the
+    combat state and painted as the fn_08668 bottom lines
+    (SPACEBAR TO / ENHANCE ITEM or REPAIR ITEM at (241,167) opaque on
+    bg 4); the sell-mode lines (bit 0x10) are painted by the same pack
+    paint for the coming shop slice.
+  - Input priority: sheet > pack > dialogue; pack close clears the
+    mode and the dialogue repaint resumes the menu. SPACEBAR use/enhance/
+    repair/sell actions inside the pack stay with the deferred fn_19B42
+    item-use slice (records re-poll silently, as elsewhere).
+  - Gates: `yt2p-tests: OK` (mode mapping pinned), `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue buy arm (fn_0B00F ore/nuore purchase):
+  - Records with flag 0x80 (after pack arms, B1's loc_07DE3 order) open
+    the quantity editor over the dialogue: fn_0B00F prompt paint
+    (PRESS ESCAPE TO EXIT at (76,44), ORE COSTS…/YOU CAN AFFORD UP TO
+    + affordable=gold/10 at (148,79), ENTER QUANTITY TO BUY, GOLD COINS:
+    + purse at (94,115), input echo opaque bg 0x44 at (22,97) with '-'
+    cursor) and the fn_0D29A editor semantics (printable append max 11,
+    backspace with SFX 3 buzz at empty/full, ENTER accept, ESC cancel,
+    clicks ignored; error line YOU DON'T HAVE ENOUGH GOLD. at (22,103)
+    waits for any key/click and reopens fresh).
+  - Conversion fn_09CAC (digits from the end skipping non-digits,
+    right-aligned BCD, zero/none cancels) and purchase legs (ore for
+    type 2 else nuore, gold -= qty*10, SFX 7; seat refresh deferred to
+    the existing quick-access paint). Both exits redispatch record 1
+    through the shared dispatch (apply/menu/arms), as B1's loc_0B18E.
+  - BCD carry bug in the new dialogue_bcd_add fixed to B1's byte order
+    (least significant pair at byte 3, fn_09ADC order).
+  - Gates: `yt2p-tests: OK` (convert/purchase pinned: 1,000-scale BCD,
+    ore 5+25, gold 250-250, unaffordable at 0), `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`; live governor
+    probe still frames dialogue.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue riddle modal (fn_0A6BC):
+  - Records with flag 0x80 that are not "BUY "-named (GIVE ANSWER /
+    SOLVE PUZZLE / ANSWER RIDDLE, types 1..6) dispatch into the text-
+    answer editor after apply, pre-empting tail/pack/buy: fn_0A6BC
+    entry clears v_5060&0x40, paints PRESS ESCAPE + record text, line
+    input (max 34) at (22,109). Exact-length byte compare (PollInput
+    case fold applied) against the BF98h answers (PENTAGON, LINGUISTIC,
+    WHITE POTION, THAINE, SHIRLEY, GAIN); wrong answers show
+    THAT IS INCORRECT. (0x7B) and loop, right answers show
+    THAT SOUNDS GOOD TO ME. (0x8A), set v_5060&0x40, and re-apply the
+    record (second fn_0BC0E with the new quest-live bit) before the
+    keyword loop. ESC exits back through the same re-apply. The buy
+    trigger is now restricted to BUY-named (fn_0B383 path, picker still
+    deferred) or fn_0CB2A-tail records.
+  - Gates: `yt2p-tests: OK` (riddle dispatch + answer table pinned),
+    `port: OK`, `port-combat/cancel/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue object modal (fn_0CCB9/fn_0AFBE over fn_073E3):
+  - Records with flag 0x1000 (or 0x8000, with v_5060&0x20 set during)
+    dispatched after tail now open the chest modal for door record
+    `type` (fn_07727 == the existing chest_load source; fn_073E3 == the
+    existing chest loop): dialogue paint suppresses while the object
+    modal owns input (priority sheet > pack > chest-object > dialogue),
+    and chest close redispatches the first visible keyword (fn_0B7A4 +
+    loc_07C5C tail: current=[BB2], re-apply, tail grants unless the
+    redispatched record is a riddle).
+  - Gates: `yt2p-tests: OK`, `port: OK`, `port-combat/cancel/input/
+    live: OK`, `replay: OK`, live governor probe still frames dialogue.
+    (No live object-arm drive yet: reaching governor KEY needs quest
+    flags the probe save lacks; the chest machinery itself is gated.)
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue temple arm (fn_0C05A price + heal purchase):
+  - With type_word 0x8000 set by a fn_0CB2A record, the next selection
+    dispatches through fn_0C05A: type&1 plain, type&4 eligibility
+    refresh, type&2 purchase, price records (&1000 score-based,
+    &2000 =100 TO RETURN YOU TO LIFE., &4000 affliction score,
+    &8000 =20 TO REPLENISH…) priced by sub_0BA35 (units × header
+    multiplier × speaker level, BCD) with the IT WILL COST…/IS THAT
+    PRICE AGREEABLE? + GOLD COINS: paint replacing the record text.
+  - Purchase: gold >= cost else the YOU DON'T HAVE ENOUGH GOLD. line;
+    legs by the price record's type (0x2000 revive at HP 2 clearing
+    0x40, 0x4000 clear afflictions, 0x8000 full HP, 0x1000 full restore),
+    eligibility + level-ready refresh, portrait repaint. Affliction
+    score (sub_0BAFB) and the BA6-gated 0x1000-combo price transcribed.
+  - Gates: `yt2p-tests: OK` (temple price 120 + heal legs/gold pinned),
+    `port: OK`, `port-combat/cancel/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue skill-learn (fn_0BF67) and transport (fn_0C64F) arms:
+  - Skill arm (type_word 0x0400): type&1 plain, &4 skill eligibility,
+    &200 price (1000 × header multiplier × level, "TO PURCHASE N BONUS
+    POINTS."), &2 purchase (gold check with the shared error line,
+    skill_flags bit from header +0x1A, eligibility refresh).
+  - Transport arm (type_word 0x3000): price records (flag 8) show the
+    77CCh table offer (I WILL BUY YOUR <name> FOR <cost>. DO YOU WANT
+    TO SELL IT NOW? + gold line, costs 5000/15000/25000/35000); in the
+    0x1000 branch type&2 buys (already-have error, gold check, icon_sel
+    bits, ride counter zeroed, transports page repaint) and type&4
+    repaints plain; in the plain branch type&2 sells back (bits cleared,
+    cost refunded) and type&4 recomputes flags (fn_195DA) restoring the
+    arm-entry record. Dispatch order is now temple, transport, skill.
+  - Gates: `yt2p-tests: OK` (transport table/costs, skill price 4000 +
+    purchase legs pinned), `port: OK`, `port-combat/cancel/input/live:
+    OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue train arm (fn_0C1E9 level-up purchase):
+  - Type&1 plain, &4 ready eligibility, &800 price ("TO TRAIN TO
+    LEVEL n.", cost 100 × multiplier × level) with the
+    UNFORTUNATELY, I CAN ONLY TRAIN cap display at the header level
+    limit, &2 purchase: gold check, level++ (cap 90), HP growth
+    30% of max stamina, MP growth by class branch (75/25, 50/30 and
+    raw legs over max intelligence/wisdom), +2 to all nonzero max
+    attributes and skills (fn_0AB19 caps), even-level spell grants
+    from the embedded D28Dh table (blind-read faithful), promotion
+    at levels 10/30 (+10 class, tier name paint), and the receipt
+    lines with a WaitKey wait state. The fn_09484 bonus-spend screen
+    after purchase stays deferred (receipt dismisses straight back).
+  - Gates: `yt2p-tests: OK` (price 400, level/HP/attribute growth and
+    gold legs pinned), `port: OK`, `port-combat/cancel/input/live:
+    OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue skill-challenge arm (fn_0BCB3):
+  - Last dispatch arm in loc_07C5C order (temple/train/transport/
+    skill/challenge): type&1 restores the arm-entry record, &4 skill
+    eligibility refresh, &400 price record (header +0x1C BCD cost,
+    "CHALLENGE OF <540Ch skill name>" + IT WILL COST… paint), &2
+    purchase: entry cost is paid first, then the stat at header +0x14
+    is compared signed against header +0x16 — success sets the skill
+    bit (header +0x1A) and refunds reward = cost × header +0x18 with
+    the CONGRATULATIONS!/THE … CHALLENGE/REWARD paint; failure shows
+    UNFORTUNATELY YOU HAVE FAILED… and keeps the entry cost. Both wait
+    for any key, then eligibility refresh and record restore. SFX 7/3
+    drain through the combat dialogue path.
+  - Gates: `yt2p-tests: OK` (price line, success reward 3000 with gold
+    5000-1000+3000, fail leg keeping entry cost, dismissal restore),
+    `port: OK`, `port-combat/cancel/input/live: OK`, `replay: OK`,
+    live governor probe still frames dialogue.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 dialogue member picker + sell pack (fn_0B383/fn_0B30B):
+  - BUY-named flag-0x80 records and C000 records now run the fn_0B383
+    gate before buy/sell/object arms: a fit saved opener (v_94F3 ==
+    party active[0], the B1 alias) skips the prompt; a dead saved
+    opener buzzes (SFX 3) and clears. Otherwise dialog 10 opens
+    (WHO WILL BARTER? at (240,96)): portrait clicks (61C8 boxes) and
+    F1-F4 pick assigned members, dead picks buzz and stay, ESC/right-
+    click cancels back to the keyword loop. Confirm reruns the post-
+    select arms with the opener saved: flag 0x4000 opens the sell pack
+    (mode 0x10, fn_0B30B entry paint incl. SPACEBAR TO/SELL ITEM OR/
+    ESC TO UNDO lines), BUY records open the quantity editor, C000
+    object records fall through to the object modal. Pack SPACEBAR
+    sell/enhance/repair actions stay with the fn_19B42 slice.
+  - Gates: `yt2p-tests: OK` (saved-opener fit/dead/clear pinned),
+    `port: OK`, `port-combat/cancel/input/live: OK`, `replay: OK`,
+    live governor probe still frames dialogue.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 shop buy topics verified (fn_0AFBE stock modal):
+  - Scout correction: BUY SCROLLS/ARMOR/WEAPONS/ITEMS topics carry
+    flags 0x8020, so they never enter fn_0CB2A (bit 0x0800 clear);
+    B1's path is picker (fn_0B383) -> paint -> tail -> fn_0AFBE object
+    modal with the topic's type as the shop-stock chest record
+    (319 armor, 343 scrolls…). The fn_0C64F transport arm is the
+    separate transport-shop dispatch (already in). No new dispatch
+    code was needed — the picker + object modal slices compose.
+  - Unit pin: shop-topic record dispatches to MENU with the 0x8000
+    object predicate and stock type intact.
+  - Live probe (save doctored to the armor-shop talk cell (185,42),
+    enhanced boot): SPACE opens the dialogue, BUY ARMOR digit opens
+    the WHO WILL BARTER? picker, F1 confirms, and the chest stock
+    modal paints (395 dialogue frames, 78 picker frames, loot-grid
+    frame diff 2233px in the decoded stream).
+  - Gates: `yt2p-tests: OK`, `port: OK`, `port-combat/cancel/input/
+    live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 F1-F4 over dialogue (loc_07EF3) + transport info paint:
+  - F1-F4 (and portrait-strip clicks) in the keyword loop now refresh
+    the eligibility arm for the chosen member (train 0x8000 / level
+    0x4000 / skill 0x0400+0x0800 by session type_word), restore the
+    arm-entry record paint without re-applying (loc_07F43), and refresh
+    the portrait strip with the chosen member's border. Gated on
+    type_word bit 0/l MENU state like B1; empty slots re-poll silently.
+  - The fn_0CB2A type&3000&1000 entry now paints the fn_19636 info
+    block (NAME/COST + fly-window + uses lines from the transport
+    table, gold line) with the fn_1620A transports page owed after
+    that present; opening records take the same entry. Opening-advance
+    now also runs the recompute/tail step like B1's redispatch tail.
+  - Gates: `yt2p-tests: OK` (refresh recompute to 0x0200, restore
+    without re-apply, transport-info entry pinned), `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`; live governor
+    and armor-shop probes still frame dialogue/picker/modal.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 speaker-tier fonts (fn_0CBFD/fn_19010):
+  - All four DGROUP 214h font banks extracted into text.c
+    (`yt2_text_draw_bank`); bank 0 verified byte-identical to the
+    existing face ('A' glyph pin).
+  - Tier compute per fn_0CBFD: speaker types 2/6/4 map to banks
+    1/3/2 with linguistics thresholds (65/70/75/80, 75/80/85/90,
+    85/90/95/105): below the first = all alien lines, then 1/2/4
+    normal lines per 5-line group (fn_19010 paging), at/above the
+    top = plain bank 0. Record text paints through the tier;
+    single-line price/challenge paints stay bank 0 (fn_19010 cx=1).
+  - Translator pick at open for speaker!=0 headers (fn_0C956):
+    saved translator in active[3] (fit-reused, dead buzzes+clears),
+    otherwise dialog 11 (WHO WILL TRANSLATE?) via the dialogue
+    picker; cancel abandons the talk. Tier member is the translator.
+  - Gates: `yt2p-tests: OK` (tier thresholds per type, translator
+    saved, bank glyph pixels), `port: OK`, `port-combat/cancel/input/
+    live: OK`, `replay: OK`; live governor/shop probes still frame.
+    (No live tier drive yet — no probe save reaches a speaker NPC.)
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 bonus-spend screen after train purchase (fn_09484):
+  - Train purchase now computes the bonus pool (13% of max charisma,
+    cap 15 — B1's v_0B28 leg) and the receipt WaitKey opens the bonus
+    screen: sheet panel + stat rows (existing sheet painters), BONUS
+    POINTS title/pool number, CLOSE in 0x36 while points remain and
+    split 0x7B/0x0F once spent. Left clicks (+1, pool>0, cap 999) and
+    right clicks (refund to max) act on the 6528h boxes (attributes
+    4..9, skills 10..22) with the usual rederive/means refresh and
+    buzz on refusal; ESC/C/CLOSE-box dismiss only at pool 0. F-keys
+    repoll inside the screen like B1. Close falls through to the
+    plain train dismiss (apply + menu).
+  - Gates: `yt2p-tests: OK` (pool 13 from CHA 100 pinned in the train
+    purchase; spend/refund/cap/empty-pool/range rules pinned),
+    `port: OK`, `port-combat/cancel/input/live: OK`, `replay: OK`;
+    live governor probe still frames dialogue. (No live bonus drive
+    yet — needs a trainer NPC visit with mouse clicks.)
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 live speaker-tier drive (evidence only):
+  - New live probe (build/tmp/probe/live_tier.py, gitignored like
+    the other probes): patched sshot save placed facing the
+    type-4 speaker NPC 64 talk cell at (144,110), saved
+    translator JOSEPHINE, linguistics patched per run. Opening
+    dialogue text hashes differ across all three tiers —
+    ling 0 all-alien `555f2794a778`, ling 90 (2-of-5 normal)
+    `d0b122c06e09`, ling 200 plain `dc734cfb4b63` — end-to-end
+    proof of the fn_0CBFD tier wiring (unit tests already pin
+    the exact thresholds and bank glyphs).
+  - The trainer bonus-spend (fn_09484) live drive stays blocked
+    by the fixture: the sshot purse is zero, so a train purchase
+    is unaffordable in B1 and B2 alike; bonus spend remains
+    unit-pinned. A B1-frame differential for tier (DOSBox seam
+    build) is likewise still open.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 purse parse + live bonus-spend drive:
+  - B2 now parses/writes the purse from the party block
+    (+0xB4/+0xB8/+0xBC = DGROUP 9503/9507/950B) instead of
+    zeroing it at load — B1-faithful, and it unblocks funded
+    fixtures (unit round-trip pinned in test_party).
+  - Live bonus drive (build/tmp/probe/live_bonus.py): funded
+    patched save (gold 10,000,000 BCD, CONAN XP-ready, CHA 100)
+    facing governor-trainer npc10 at (235,28): TRAIN -> TRAIN
+    NOW (500g) -> receipt -> bonus screen -> 13 charisma spends
+    -> close. Flushed CURGAME verified: level 2, CHA 113,
+    gold 9,999,500.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 tier word paging + B1 frame differential:
+  - fn_19010 pages faces per WORD (sub_1912E draws one word per
+    call; 1/2/4 plain words per 5-word group by tier), not per
+    line. Dialogue text paint rewritten as a word stream with
+    the same grouping (tier zeros now mean plain words per 5).
+  - B1 differential via the seam file build + yt2game timed
+    script (tests/sshot harness shape): same patched save at
+    npc64, linguistics 0/90/200. B1 settled text hashes
+    a6c203e8219f / 2325dce424a3 / f96eb5d96766 are all distinct;
+    B2 frames now differ from B1 by exactly 97 pixels in the
+    identical cursor bbox (138-202, 33-55 crop coords) at every
+    tier — before the fix ling90 differed by 399 pixels across
+    the full text width. Text glyphs are pixel-identical.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+
+- 2026-12-11 - Dialogue purchases charge the specified purse or item; failed
+  payment leaves the record unapplied.
+- 2026-12-09 — M8/B2 dialogue visibility + ZZZ key fixes: B1
+  sub_0B8DE never lists zero-require records (HELLO/HELLO-2 are
+  entry chains, not topics) — B2 listed HELLO-2 as a fake topic;
+  predicate corrected and fixtures rebuilt on the real rule.
+  Explore session_key also never routed 'Z' to combat, so the
+  rest key did nothing; routed like S/A/P. Live-verified:
+  governor topic list matches B1 shape, rest receipt persists
+  on idle for both key and icon paths.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 - 2026-12-09 — M8/B2 chest+pack nesting fix: with a member pack
   open over the chest, all clicks routed to the pack handler and
   chest loot cells were dead (B1 nests fn_08763 inside fn_073E3,
