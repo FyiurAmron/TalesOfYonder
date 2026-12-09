@@ -5,6 +5,7 @@
 
 #include "yt2/endian.h"
 #include "yt2/item_detail.h"
+#include "yt2/spells.h"
 #include "yt2/text.h"
 
 /* Header word offsets (fn_0C956 reads DS:0BC8). */
@@ -1160,6 +1161,384 @@ int yt2_dialogue_bonus_spend(yt2_dialogue *dialogue, yt2_character *speaker,
     return 1;
 }
 
+
+/* Bonus-screen close copies (sub_0CD36 + fn_17F4E for skill buys). */
+void yt2_dialogue_bonus_copy_back(yt2_dialogue *dialogue,
+                                  yt2_character *speaker)
+{
+    if (dialogue == NULL || speaker == NULL) {
+        return;
+    }
+    speaker->maximum = speaker->current;
+    if (dialogue->bonus_skill_pending) {
+        dialogue->bonus_skill_pending = 0;
+        dialogue_skill_set(speaker, dialogue->skill_word);
+        dialogue_skill_eligibility(dialogue, speaker);
+    }
+}
+
+int yt2_dialogue_spell_record(const uint8_t *bytes, size_t size,
+                              unsigned int id, yt2_cast_spell *record)
+{
+    size_t at;
+
+    if (bytes == NULL || record == NULL || id == 0u || id > 105u) {
+        return YT2_STATUS_ERROR;
+    }
+    at = (size_t)YT2_SPELLS_OFFSET + (size_t)(id - 1u) * 80u;
+    if (at + 80u > size) {
+        return YT2_STATUS_ERROR;
+    }
+    memset(record, 0, sizeof(*record));
+    memcpy(record->name, bytes + at, 21u);
+    record->name[21] = '\0';
+    record->mp_cost = yt2_read_u16(bytes + at + 0x18u);
+    record->nuore_cost = yt2_read_u16(bytes + at + 0x1Au);
+    record->ore_cost = yt2_read_u16(bytes + at + 0x1Cu);
+    record->fx = yt2_read_u16(bytes + at + 0x20u);
+    record->status = yt2_read_u16(bytes + at + 0x22u);
+    record->amount = yt2_read_u16(bytes + 0x24u + at);
+    record->aux = yt2_read_u16(bytes + at + 0x26u);
+    record->word20 = yt2_read_u16(bytes + at + 0x28u);
+    record->w74 = yt2_read_u16(bytes + at + 0x1Eu);
+    record->req_level = yt2_read_u16(bytes + at + 0x16u);
+    record->w80 = yt2_read_u16(bytes + at + 0x2Au);
+    record->w82 = yt2_read_u16(bytes + at + 0x2Cu);
+    record->w84 = yt2_read_u16(bytes + at + 0x2Eu);
+    record->w86 = yt2_read_u16(bytes + at + 0x30u);
+    record->w88 = yt2_read_u16(bytes + at + 0x32u);
+    record->w8a = yt2_read_u16(bytes + at + 0x34u);
+    record->w8c = yt2_read_u16(bytes + at + 0x36u);
+    record->w8e = yt2_read_u16(bytes + at + 0x38u);
+    record->w90 = yt2_read_u16(bytes + at + 0x3Au);
+    record->w92 = yt2_read_u16(bytes + at + 0x3Cu);
+    record->w94 = yt2_read_u16(bytes + at + 0x3Eu);
+    record->w96 = yt2_read_u16(bytes + at + 0x40u);
+    record->w98 = yt2_read_u16(bytes + at + 0x42u);
+    record->w9a = yt2_read_u16(bytes + at + 0x44u);
+    record->flags1 = yt2_read_u16(bytes + at + 0x46u);
+    record->flags2 = yt2_read_u16(bytes + at + 0x48u);
+    record->flagsA0 = yt2_read_u16(bytes + at + 0x4Au);
+    record->flags3 = yt2_read_u16(bytes + at + 0x4Cu);
+    memcpy(record->shade, bytes + at + 0x36u, 6u);
+    memcpy(record->shade_burst, bytes + at + 0x3Cu, 6u);
+    return YT2_STATUS_OK;
+}
+
+void yt2_dialogue_shade_map(const uint8_t src[6], uint16_t map[16])
+{
+    for (unsigned int i = 0u; i < 16u; i++) {
+        map[i] = 0u;
+    }
+    if (src == NULL) {
+        return;
+    }
+    for (unsigned int i = 0u; i < 6u; i++) {
+        uint8_t b = src[i];
+
+        map[i] = (uint16_t)(((uint16_t)(b >> 4) << 8) | (b & 0x0Fu));
+    }
+}
+
+uint8_t yt2_dialogue_shade_pixel(uint8_t pixel, const uint16_t map[16])
+{
+    unsigned int row = pixel >> 4;
+
+    if (map == NULL) {
+        return pixel;
+    }
+    for (unsigned int i = 0u; i < 16u; i++) {
+        unsigned int entry = map[i];
+        unsigned int brow = (entry >> 8) & 0xFFu;
+        unsigned int blow = entry & 0xFFu;
+
+        if (entry == 0u || row < brow) {
+            break;
+        }
+        if (row != brow) {
+            continue;
+        }
+        if (blow == 0x0Fu) {
+            return 0xFFu;
+        }
+        return (uint8_t)((blow << 4) | (pixel & 0x0Fu));
+    }
+    return pixel;
+}
+
+uint16_t yt2_dialogue_spell_roll_damage(uint16_t base, uint16_t defense,
+                                        uint16_t mult, uint16_t roll)
+{
+    uint16_t margin;
+    uint16_t scaled;
+
+    if (mult == 0u || base < defense) {
+        return 0u;
+    }
+    margin = (uint16_t)(base - defense);
+    if (margin < roll) {
+        return 0u;
+    }
+    scaled = (uint16_t)(((uint32_t)mult * margin + 50u) / 100u);
+    return scaled == 0u ? 1u : scaled;
+}
+
+uint16_t yt2_dialogue_spell_status_bits(const yt2_cast_spell *record,
+                                        uint16_t vuln_status)
+{
+    static const uint16_t bits[6] = {0x8000u, 0x4000u, 0x2000u,
+                                     0x1000u, 0x0800u, 0x0400u};
+    uint16_t out = 0u;
+
+    if (record == NULL) {
+        return 0u;
+    }
+    for (unsigned int i = 0u; i < 6u; i++) {
+        if ((record->flagsA0 & bits[i]) != 0u &&
+            (vuln_status & bits[i]) == 0u) {
+            out = (uint16_t)(out | bits[i]);
+        }
+    }
+    return out;
+}
+
+int yt2_dialogue_spell_zeroed(const yt2_cast_spell *record,
+                              uint16_t vuln_status)
+{
+    static const uint16_t bits[4] = {0x0008u, 0x0004u, 0x0002u, 0x0001u};
+
+    if (record == NULL) {
+        return 0;
+    }
+    for (unsigned int i = 0u; i < 4u; i++) {
+        if ((record->flagsA0 & bits[i]) != 0u &&
+            (vuln_status & bits[i]) != 0u) {
+            return 1;
+        }
+    }
+    return (record->flagsA0 & 0x0010u) != 0u &&
+           (vuln_status & 0x0010u) != 0u;
+}
+
+int yt2_dialogue_spell_resisted(const yt2_cast_spell *record,
+                                uint16_t vuln_resist)
+{
+    static const uint16_t bits[7] = {0x8000u, 0x4000u, 0x2000u, 0x1000u,
+                                     0x0800u, 0x0400u, 0x0200u};
+
+    if (record == NULL) {
+        return 0;
+    }
+    for (unsigned int i = 0u; i < 7u; i++) {
+        if ((record->flags3 & bits[i]) != 0u &&
+            (vuln_resist & bits[i]) != 0u) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+unsigned int yt2_dialogue_spell_drain_stat(const yt2_cast_spell *record)
+{
+    if (record == NULL) {
+        return 0u;
+    }
+    if ((record->flagsA0 & 0x0200u) != 0u) {
+        return 1u;
+    }
+    if ((record->flagsA0 & 0x0100u) != 0u) {
+        return 2u;
+    }
+    if ((record->flagsA0 & 0x0080u) != 0u) {
+        return 3u;
+    }
+    if ((record->flagsA0 & 0x0040u) != 0u) {
+        return 4u;
+    }
+    if ((record->flagsA0 & 0x0020u) != 0u) {
+        return 5u;
+    }
+    return 0u;
+}
+
+int yt2_dialogue_ward_cast(yt2_party *party, const yt2_cast_spell *record)
+{
+    static const uint16_t bits[6] = {0x8100u, 0x8080u, 0x8040u,
+                                     0x8020u, 0x8010u, 0x8008u};
+
+    if (party == NULL || record == NULL || record->w80 == 0u ||
+        record->w80 > 6u) {
+        return 0;
+    }
+    party->ward_timers[record->w80 - 1u] = record->w82;
+    party->transfer_flags |= bits[record->w80 - 1u];
+    return 1;
+}
+
+void yt2_dialogue_teleport_step(const yt2_cast_spell *record,
+                                uint16_t facing, int *dx, int *dy,
+                                unsigned int *distance)
+{
+    /* Bay direction tables (loc_1C97E): each bay rotates the facing
+       bit -> step mapping; steps: N(0,-1) S(0,1) E(1,0) W(-1,0). */
+    static const int steps[4][4][2] = {
+        /* w8C: 8000 N, 1000 E, 4000 S, else W */
+        {{0, -1}, {1, 0}, {0, 1}, {-1, 0}},
+        /* w8E: 8000 S, 1000 W, 4000 N, else E */
+        {{0, 1}, {-1, 0}, {0, -1}, {1, 0}},
+        /* w90: 8000 W, 1000 N, 4000 E, else S */
+        {{-1, 0}, {0, -1}, {1, 0}, {0, 1}},
+        /* w92: 8000 E, 1000 S, 4000 W, else N */
+        {{1, 0}, {0, 1}, {-1, 0}, {0, -1}},
+    };
+    unsigned int bay;
+    unsigned int pick;
+
+    if (dx != NULL) {
+        *dx = 0;
+    }
+    if (dy != NULL) {
+        *dy = 0;
+    }
+    if (distance != NULL) {
+        *distance = 0u;
+    }
+    if (record == NULL) {
+        return;
+    }
+    if (record->w8c != 0u) {
+        bay = 0u;
+    } else if (record->w8e != 0u) {
+        bay = 1u;
+    } else if (record->w90 != 0u) {
+        bay = 2u;
+    } else if (record->w92 != 0u) {
+        bay = 3u;
+    } else {
+        return;
+    }
+    if ((facing & 0x8000u) != 0u) {
+        pick = 0u;
+    } else if ((facing & 0x1000u) != 0u) {
+        pick = 1u;
+    } else if ((facing & 0x4000u) != 0u) {
+        pick = 2u;
+    } else {
+        pick = 3u;
+    }
+    if (dx != NULL) {
+        *dx = steps[bay][pick][0];
+    }
+    if (dy != NULL) {
+        *dy = steps[bay][pick][1];
+    }
+    if (distance != NULL) {
+        *distance = bay == 0u ? record->w8c
+                    : bay == 1u ? record->w8e
+                    : bay == 2u ? record->w90
+                                : record->w92;
+    }
+}
+
+int yt2_dialogue_cursor_valid(const uint8_t *def)
+{
+    return def != NULL && (yt2_read_u16(def + 12u) & 1u) == 0u;
+}
+
+int yt2_dialogue_pack_add(yt2_character *member, unsigned int id,
+                          unsigned int count)
+{
+    yt2_item *empty = NULL;
+
+    if (member == NULL || id == 0u) {
+        return 0;
+    }
+    if (count == 0u) {
+        count = 1u;
+    }
+    for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
+        if (member->pack[i].id == id) {
+            member->pack[i].count =
+                (uint16_t)(member->pack[i].count + count);
+            return 1;
+        }
+        if (empty == NULL && member->pack[i].id == 0u) {
+            empty = &member->pack[i];
+        }
+    }
+    if (empty == NULL) {
+        return 0;
+    }
+    empty->id = (uint16_t)id;
+    empty->count = (uint16_t)count;
+    return 1;
+}
+
+
+
+/* One food unit (fn_0CE82 + fn_179C4): pool first, then assigned
+   packs; ids 0x36..0x40 inclusive. */
+
+
+
+
+unsigned int yt2_dialogue_spell_list(const uint8_t *bytes, size_t size,
+                                     const yt2_party *party,
+                                     const yt2_character *member, int formal,
+                                     yt2_cast_entry *out, unsigned int max)
+{
+    unsigned int count = 0u;
+    int fit;
+
+    if (bytes == NULL || party == NULL || member == NULL || out == NULL) {
+        return 0u;
+    }
+    fit = (member->status & 0x1C40u) == 0u;
+    for (unsigned int id = 1u; id <= 105u && count < max; id++) {
+        unsigned int word = (id - 1u) / 16u;
+        yt2_cast_spell record;
+        yt2_cast_entry *entry;
+
+        if (word >= YT2_SPELLBOOK_WORDS ||
+            (member->spellbook[word] & (0x8000u >> ((id - 1u) % 16u))) == 0u) {
+            continue;
+        }
+        if (yt2_dialogue_spell_record(bytes, size, id, &record) !=
+            YT2_STATUS_OK) {
+            continue;
+        }
+        entry = &out[count++];
+        entry->id = id;
+        entry->color = 6u;
+        entry->mp_cost = record.mp_cost;
+        entry->nuore_cost = record.nuore_cost;
+        entry->ore_cost = record.ore_cost;
+        if (!fit) {
+            continue;
+        }
+        if (formal) {
+            if ((record.flags1 & 0x0400u) != 0u) {
+                continue;
+            }
+        } else if ((record.flags2 & 0x3000u) != 0u) {
+            continue;
+        }
+        if (dialogue_bcd_to_u32(party->nuore) <
+            (uint32_t)record.nuore_cost) {
+            continue;
+        }
+        if (dialogue_bcd_to_u32(party->ore) < (uint32_t)record.ore_cost) {
+            continue;
+        }
+        if ((int16_t)record.mp_cost >
+            (int16_t)member->current.combat.magic_points) {
+            continue;
+        }
+        entry->color = 0x0Fu;
+    }
+    return count;
+}
+
 void yt2_dialogue_challenge_dismiss(const uint8_t *bytes, size_t size,
                                     yt2_party *party, yt2_dialogue *dialogue,
                                     yt2_character *speaker, int quest_live)
@@ -2090,21 +2469,6 @@ int yt2_dialogue_tail_grants(yt2_party *party, yt2_dialogue *dialogue,
         }
     }
     return stat_granted;
-}
-
-/* Bonus-screen close copies (sub_0CD36 + fn_17F4E for skill buys). */
-void yt2_dialogue_bonus_copy_back(yt2_dialogue *dialogue,
-                                  yt2_character *speaker)
-{
-    if (dialogue == NULL || speaker == NULL) {
-        return;
-    }
-    speaker->maximum = speaker->current;
-    if (dialogue->bonus_skill_pending) {
-        dialogue->bonus_skill_pending = 0;
-        dialogue_skill_set(speaker, dialogue->skill_word);
-        dialogue_skill_eligibility(dialogue, speaker);
-    }
 }
 
 static uint16_t dialogue_def16(const uint8_t *def, unsigned int offset)

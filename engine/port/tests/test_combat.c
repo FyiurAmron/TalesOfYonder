@@ -960,6 +960,82 @@ int test_combat(void)
         CHECK(fix.room.blit_shade == -1);
         test_formal_free(&fix);
     }
+    /* fn_19E12 mode 1 shade table (sub_1AA4A): with f5060 bit 0
+       latched, quick frame pixels remap by shade_src row (blow 0xF
+       skips to the backdrop); with bit 0 clear — the state at every
+       measured B1 panel checkpoint — the panel blits raw. */
+    {
+        test_formal fix;
+        const yt2_picture_group *fg;
+        const yt2_picture_group *bg;
+        const uint8_t *frame;
+        const uint8_t *back;
+        unsigned int fx = 0u;
+        unsigned int fy = 0u;
+        uint8_t raw = 0xFFu;
+        uint8_t back_px;
+
+        if (!test_formal_init(&fix)) {
+            return 0;
+        }
+        fg = yt2_pictures_group(&fix.pictures, 6u);
+        bg = yt2_pictures_group(&fix.pictures, 0u);
+        frame = yt2_picture_data(&fix.pictures, 6u, 0x14u);
+        back = yt2_picture_data(&fix.pictures, 0u, 1u);
+        CHECK(fg != NULL && bg != NULL && frame != NULL && back != NULL);
+        /* First opaque frame pixel in a slot cell (the fixture's
+           pool is empty there, so no icon covers the frame). Frame
+           art exists only inside the cell plates. */
+        for (unsigned int row = 0u; row < fg->height && raw == 0xFFu;
+             row++) {
+            for (unsigned int col = 0u; col < fg->width; col++) {
+                unsigned int x = 248u + col;
+                unsigned int y = 9u + row;
+                int in_cell = 0;
+
+                for (unsigned int cell = 3u; cell < 9u; cell++) {
+                    unsigned int cx = 249u + (cell % 3u) * 19u;
+                    unsigned int cy = 10u + (cell / 3u) * 18u;
+
+                    if (x >= cx && x < cx + 16u && y >= cy &&
+                        y < cy + 16u) {
+                        in_cell = 1;
+                    }
+                }
+                if (in_cell &&
+                    frame[(size_t)row * fg->width + col] != 0xFFu) {
+                    fx = x;
+                    fy = y;
+                    raw = frame[(size_t)row * fg->width + col];
+                    break;
+                }
+            }
+        }
+        CHECK(raw != 0xFFu);
+        back_px = back[(size_t)(7u + (fy - 8u)) * bg->width +
+                       (239u + (fx - 240u))];
+        fix.room.party->explore_flags = 0x1000u;
+        fix.room.f5060 &= (uint16_t)~1u;
+        yt2_surface_clear(&fix.surface, 0u);
+        yt2_combat_panel_paint(&fix.combat, &fix.surface);
+        CHECK(fix.surface.pixels[(size_t)fy * fix.surface.stride + fx] ==
+              raw);
+        memset(fix.room.shade_src, 0, sizeof(fix.room.shade_src));
+        fix.room.shade_src[0] =
+            (uint8_t)(((raw >> 4) << 4) | 9u);
+        fix.room.f5060 |= 1u;
+        yt2_surface_clear(&fix.surface, 0u);
+        yt2_combat_panel_paint(&fix.combat, &fix.surface);
+        CHECK(fix.surface.pixels[(size_t)fy * fix.surface.stride + fx] ==
+              (uint8_t)((9u << 4) | (raw & 0x0Fu)));
+        fix.room.shade_src[0] =
+            (uint8_t)(((raw >> 4) << 4) | 0x0Fu);
+        yt2_surface_clear(&fix.surface, 0u);
+        yt2_combat_panel_paint(&fix.combat, &fix.surface);
+        CHECK(fix.surface.pixels[(size_t)fy * fix.surface.stride + fx] ==
+              back_px);
+        test_formal_free(&fix);
+    }
     /* Member inspect (fn_16044): formal keys paint stats over the
        formal side panel clear with no queue built, formal strip clicks
        page by cell, explore clicks use the explore clear. */
@@ -1993,6 +2069,786 @@ int test_combat(void)
         CHECK(fix.combat.chest_carried == 21u);
         CHECK(party->roster[0].pack[0].id == 47u);
         CHECK(yt2_combat_sfx_count(&fix.combat) == sfx);
+        test_formal_free(&fix);
+    }
+
+    /* fn_1C738 monster solver families (loc_1CEB9 default, loc_1CF06
+       all-monsters) driven through the cast menu with a hand-built
+       list.  YENDOR (assigned 4) has casting 69 vs spider defense 9:
+       margin 60 always beats the 0x37 roll, so MAGIC ATTACK (w84 9)
+       lands (9*60+50)/100 = 5 and MINOR WOUNDS (w84 15) lands 9. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        unsigned int hp0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 2u; /* MAGIC ATTACK */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        hp0 = fix.room.near_objects[1].hp;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.room.near_objects[1].hp == hp0 - 5u);
+        CHECK(fix.room.near_objects[1].clip == 0u); /* consumed by draw */
+        CHECK(fix.combat.cast_open == 0);
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        unsigned int hp0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 5u; /* MINOR WOUNDS */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        hp0 = fix.room.near_objects[1].hp;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.room.near_objects[1].hp == hp0 - 9u);
+        CHECK(fix.room.near_objects[1].clip == 0u); /* consumed by draw */
+        test_formal_free(&fix);
+    }
+
+    /* Ward cast (loc_1C8C1) through the execute branch. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        party = fix.room.party;
+        party->roster[7].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 6u; /* MINER'S LIGHT I */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(party->ward_timers[2] == 15u);
+        CHECK((party->transfer_flags & 0x8040u) == 0x8040u);
+        test_formal_free(&fix);
+    }
+
+    /* Teleport (JUMP OVER, stepwise bay w8C=2 north) and MARK/RETURN
+       (loc_1CC13) in explore. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        uint16_t x0;
+        uint16_t y0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->roster[6].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        party->facing = 0x8000u;
+        x0 = party->x;
+        y0 = party->y;
+        CHECK(!yt2_room_tile_blocked(&fix.room, x0, y0 - 1, 0));
+        CHECK(!yt2_room_tile_blocked(&fix.room, x0, y0 - 2, 1));
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 15u; /* JUMP OVER */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(party->x == x0 && party->y == (uint16_t)(y0 - 2u));
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        uint16_t x0;
+        uint16_t y0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->roster[6].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        x0 = party->x;
+        y0 = party->y;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 29u; /* MARK OR RETURN */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.cast_confirm_open);
+        CHECK(yt2_combat_click(&fix.combat, 270, 122, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->roster[6].mark[0] == x0);
+        CHECK(party->roster[6].mark[1] == y0);
+        /* RETURN after wandering off. */
+        party->x = (uint16_t)(x0 + 3u);
+        party->y = (uint16_t)(y0 + 3u);
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 29u;
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(yt2_combat_click(&fix.combat, 270, 134, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->x == x0 && party->y == y0);
+        test_formal_free(&fix);
+    }
+
+    /* Explore idle pulse (loc_00083): a 0x20 latch runs one monster
+       turn (melee monster steps closer) and clears the latch. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_room_object *obj;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        obj = &fix.room.objects[0];
+        memset(obj, 0, sizeof(*obj));
+        obj->id = 10u;
+        obj->x = party->x;
+        obj->y = (uint16_t)(party->y - 3u);
+        obj->flags = 1u;
+        obj->hp = 100u;
+        obj->hp_max = 100u;
+        fix.room.f5062 |= 0x20u;
+        CHECK(yt2_combat_explore_pulse(&fix.combat, test_present_count,
+                                       &frames) == YT2_STATUS_OK);
+        CHECK(obj->y == (uint16_t)(party->y - 2u));
+        CHECK((fix.room.f5062 & 0x20u) == 0u);
+        test_formal_free(&fix);
+    }
+
+    /* Explore volley tail (loc_0131F): a flagged shooter lands its
+       rolled damage (atk 100 vs absorption 0, dmg 10 -> 10). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_room_object *obj;
+        unsigned int before[4];
+        unsigned int lost = 0u;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->facing = 0x8000u;
+        for (unsigned int i = 0u; i < 4u; i++) {
+            unsigned int slot = party->assigned[i];
+
+            if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+                before[i] = 0u;
+                continue;
+            }
+            party->roster[slot - 1u].current.combat.absorption = 0u;
+            before[i] =
+                party->roster[slot - 1u].current.combat.hit_points;
+        }
+        obj = &fix.room.objects[0];
+        memset(obj, 0, sizeof(*obj));
+        obj->id = 10u;
+        obj->x = party->x;
+        obj->y = (uint16_t)(party->y - 3u);
+        obj->flags = 1u;
+        obj->flags2 = 0x1800u; /* shooter + north band */
+        obj->hp = 100u;
+        obj->hp_max = 100u;
+        obj->range60 = 12u;
+        obj->missile_atk = 100u;
+        obj->missile_dmg = 10u;
+        obj->missile_sfx = 9u;
+        obj->missile_fx = 2u;
+        fix.room.f5062 |= 0x10u;
+        CHECK(yt2_combat_explore_volley(&fix.combat, test_present_count,
+                                        &frames) == YT2_STATUS_OK);
+        for (unsigned int i = 0u; i < 4u; i++) {
+            unsigned int slot = party->assigned[i];
+
+            if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+                continue;
+            }
+            lost += before[i] -
+                    party->roster[slot - 1u].current.combat.hit_points;
+        }
+        CHECK(lost == 10u);
+        test_formal_free(&fix);
+    }
+
+    /* Facing-door subsystem (fn_11914/fn_07727): real WORLD door
+       records — (40,119) magic door words[0]=65 (safe-unlock code 8,
+       lockpickable), (246,111) locked door words[0]=9 (dispel code
+       7), (245,106) magic door words[0]=33 (unlock-magic code 3). */
+    {
+        test_formal fix;
+        uint16_t words[13];
+        int locked_path = -1;
+        int open_bit = -1;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        CHECK(yt2_room_door_check(&fix.room, 40u, 119u, NULL) == 8u);
+        CHECK(yt2_room_door_record(&fix.room, 40u, 119u, words,
+                                   &locked_path, &open_bit));
+        CHECK(words[0] == 65u && locked_path == 0 && open_bit == 0);
+        CHECK(yt2_room_door_unlock(&fix.room, 40u, 119u));
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET] & 0x80u) != 0u);
+        CHECK(yt2_room_door_check(&fix.room, 40u, 119u, NULL) == 0u);
+        CHECK(yt2_room_door_check(&fix.room, 246u, 111u, NULL) == 7u);
+        CHECK(yt2_room_door_check(&fix.room, 245u, 106u, NULL) == 3u);
+        test_formal_free(&fix);
+    }
+    {
+        /* Cast target pick (sub_0E662): F2 picks member 2 as the
+           heal target in formal mode (no caster switch). */
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        party = fix.room.party;
+        party->roster[6].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 1u; /* HEAL */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.cast_target_open);
+        CHECK(yt2_combat_fkey(&fix.combat, 2u, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(!fix.combat.cast_target_open);
+        CHECK(party->roster[6].current.combat.magic_points < 100u);
+        test_formal_free(&fix);
+    }
+    {
+        /* SAFE UNLOCK (id 22) facing north at (40,120). */
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->x = 40u;
+        party->y = 120u;
+        party->facing = 0x8000u;
+        party->roster[6].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 22u;
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET] & 0x80u) != 0u);
+        test_formal_free(&fix);
+    }
+    {
+        /* DISPEL ILLUSION (id 17) facing north at (246,112). */
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->x = 246u;
+        party->y = 112u;
+        party->facing = 0x8000u;
+        party->roster[6].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 17u;
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET + 0x4Cu] & 0x02u) !=
+              0u);
+        test_formal_free(&fix);
+    }
+    {
+        /* UNLOCK MAGIC (id 35) facing north at (245,107). */
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->x = 245u;
+        party->y = 107u;
+        party->facing = 0x8000u;
+        party->roster[6].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 35u;
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET + 6u] & 0x02u) !=
+              0u);
+        test_formal_free(&fix);
+    }
+    /* Cursor resolution (fn_0A444): CREATE FOOD arms item 55,
+       click -> dialog-4 confirm -> YES places bread in the
+       caster pack; NO keeps the cursor armed.  FORGE's item 586
+       has def word+12 bit 0 set, so its click buzzes (fn_15A56). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_character *diana;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        diana = &party->roster[6];
+        diana->current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 7u; /* CREATE FOOD */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.cast_cursor_armed);
+        CHECK(fix.combat.cast_cursor_value == 55u);
+        /* Click: validity opens the confirm. */
+        CHECK(yt2_combat_click(&fix.combat, 100, 60, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.cast_cursor_confirm);
+        /* NO: back to armed, nothing placed. */
+        CHECK(yt2_combat_click(&fix.combat, 270, 134, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.cast_cursor_confirm);
+        CHECK(fix.combat.cast_cursor_armed);
+        CHECK(diana->pack[0].id != 55u);
+        /* Click again, then YES places one bread. */
+        CHECK(yt2_combat_click(&fix.combat, 100, 60, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(yt2_combat_click(&fix.combat, 270, 122, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.cast_cursor_armed);
+        CHECK(diana->pack[0].id == 55u && diana->pack[0].count == 1u);
+        /* FORGE arm (586): validity buzzes, no confirm. */
+        fix.combat.cast_cursor_armed = 1;
+        fix.combat.cast_cursor_value = 586u;
+        fix.combat.cast_cursor_word = 0u;
+        fix.combat.cast_last_caster = 7u;
+        CHECK(yt2_combat_click(&fix.combat, 100, 60, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.cast_cursor_confirm);
+        CHECK(fix.combat.cast_cursor_armed);
+        /* Right-click disarms. */
+        CHECK(yt2_combat_click(&fix.combat, 100, 60, 1,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.cast_cursor_armed);
+        test_formal_free(&fix);
+    }
+
+    /* Volley shade staging (sub_12C93): group bit 2 shades the
+       missile pic through obj+0x78 bytes; damage still lands. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_room_object *obj;
+        unsigned int before[4];
+        unsigned int lost = 0u;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->facing = 0x8000u;
+        for (unsigned int i = 0u; i < 4u; i++) {
+            unsigned int slot = party->assigned[i];
+
+            if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+                before[i] = 0u;
+                continue;
+            }
+            party->roster[slot - 1u].current.combat.absorption = 0u;
+            before[i] =
+                party->roster[slot - 1u].current.combat.hit_points;
+        }
+        obj = &fix.room.objects[0];
+        memset(obj, 0, sizeof(*obj));
+        obj->id = 10u;
+        obj->x = party->x;
+        obj->y = (uint16_t)(party->y - 3u);
+        obj->flags = 1u;
+        obj->flags2 = 0x1800u;
+        obj->group = 2u; /* missile shade on */
+        obj->missile_shade[0] = 0x19u;
+        obj->hp = 100u;
+        obj->hp_max = 100u;
+        obj->range60 = 12u;
+        obj->missile_atk = 100u;
+        obj->missile_dmg = 10u;
+        obj->missile_sfx = 9u;
+        obj->missile_fx = 2u;
+        fix.room.f5062 |= 0x10u;
+        CHECK(yt2_combat_explore_volley(&fix.combat, test_present_count,
+                                        &frames) == YT2_STATUS_OK);
+        for (unsigned int i = 0u; i < 4u; i++) {
+            unsigned int slot = party->assigned[i];
+
+            if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+                continue;
+            }
+            lost += before[i] -
+                    party->roster[slot - 1u].current.combat.hit_points;
+        }
+        CHECK(lost == 10u);
+        CHECK(frames > 0u);
+        test_formal_free(&fix);
+    }
+
+    /* Bolt flight (loc_1CF64): band hit through the solver,
+       clean miss, and the 0x400 area burst.  YENDOR casting 69
+       vs defense 9: margin 60 always lands; SLING SHOT (w84 8)
+       deals (8*60+50)/100 = 5, SHRAPNEL (w84 35) deals 21. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_room_object *obj;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 10u;
+        obj->hp = 2000u;
+        obj->hp_max = 2000u;
+        obj->defense = 9u;
+        fix.room.view[0x2Eu].flags |= YT2_ROOM_CELL_OBJECT;
+        fix.room.view[0x2Eu].misc = 10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 3u; /* SLING SHOT */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(obj->hp == 1995u);
+        CHECK(obj->clip == 0u); /* consumed by draw */
+        CHECK(frames > 0u);
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_room_object *obj;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 99u; /* no view stamp references this id: clean miss */
+        obj->hp = 2000u;
+        obj->hp_max = 2000u;
+        obj->defense = 9u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 3u;
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(obj->hp == 2000u);
+        CHECK(frames > 0u);
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_room_object *obj;
+        unsigned int spider_hp;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 10u;
+        obj->hp = 2000u;
+        obj->hp_max = 2000u;
+        obj->defense = 9u;
+        fix.room.view[0x2Eu].flags |= YT2_ROOM_CELL_OBJECT;
+        fix.room.view[0x2Eu].misc = 10u;
+        spider_hp = fix.room.near_objects[1].hp;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 24u; /* SHRAPNEL */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        /* Ballot strikes (loc_1D217): hit band 0x2E -> row
+           {2A,2D,30}; the obj is referenced by two ballot columns
+           (2D,2E), each taking solver (21) + sub_1DA62 second
+           application (21) = 84 total; the off-column engaged
+           spider is untouched. */
+        /* Post-ballot strikes (loc_1D2B1 tail): word20 SFX 60 once,
+           five strike presents (frames 10 -> 15). */
+        {
+            unsigned int sfx60 = 0u;
+
+            for (unsigned int si2 = 0u;
+                 si2 < yt2_combat_sfx_count(&fix.combat); si2++) {
+                if (yt2_combat_sfx_at(&fix.combat, si2) == 60u) {
+                    sfx60++;
+                }
+            }
+            CHECK(sfx60 == 1u);
+        }
+        CHECK(frames == 15u);
+        CHECK(obj->hp == 1916u);
+        CHECK(fix.room.near_objects[1].hp == spider_hp);
+        test_formal_free(&fix);
+    }
+
+    /* flags3 solver tail (loc_1D527): HOLY RAIN (f3&4, w84 80 ->
+       -48), TREMOR (f3&2, w84 290 -> -174) and TURBULENT
+       ATMOSPHERE (f3&1, w84 450 -> -270) all land on the engaged
+       spider through the shared tail. */
+    {
+        static const struct {
+            unsigned int id;
+            unsigned int damage;
+        } tail_cases[] = {{31u, 48u}, {86u, 174u}, {105u, 270u}};
+
+        for (unsigned int c = 0u; c < 3u; c++) {
+            test_formal fix;
+            unsigned int frames = 0u;
+            unsigned int hp0;
+
+            if (!test_formal_init(&fix)) {
+                return test_failures == 0;
+            }
+            fix.save.party.roster[7].current.combat.magic_points = 100u;
+            fix.save.party.ore[0] = 0x10u;
+            fix.save.party.nuore[0] = 0x10u;
+            if (tail_cases[c].id == 31u) {
+                /* HOLY RAIN species gate (w74 13, flags3 0x100). */
+                fix.room.near_objects[1].species = 13u;
+            }
+            hp0 = fix.room.near_objects[1].hp;
+            fix.combat.cast_open = 1;
+            fix.combat.cast_caster = 4u;
+            fix.combat.cast_count = 1u;
+            fix.combat.cast_selected = 0u;
+            fix.combat.cast_list[0].id = tail_cases[c].id;
+            fix.combat.cast_list[0].color = 0x0Fu;
+            CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                                 &frames) == YT2_STATUS_OK);
+            CHECK(fix.room.near_objects[1].hp == hp0 - tail_cases[c].damage);
+            /* Visual pre-tail presents ride along with the hit. */
+            CHECK(frames > 10u);
+            test_formal_free(&fix);
+        }
+    }
+
+    /* flags3&8 flight (loc_1D328): SWARM OF INSECTS (w84 110 ->
+       -66) hits only on a band monster; clean miss no-ops. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_room_object *obj;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 10u;
+        obj->hp = 2000u;
+        obj->hp_max = 2000u;
+        obj->defense = 9u;
+        fix.room.view[0x2Eu].flags |= YT2_ROOM_CELL_OBJECT;
+        fix.room.view[0x2Eu].misc = 10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 43u; /* SWARM OF INSECTS */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(obj->hp == 1934u);
+        /* 0x31 + hit band + hit present + 3 continuation draws. */
+        CHECK(frames >= 6u);
+        test_formal_free(&fix);
+    }
+
+    /* Shaded bolt staging (POISON ARROW shade 19 59 C9): flight
+       still lands its solver damage exactly (w84 35 -> -21). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_room_object *obj;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 10u;
+        obj->hp = 2000u;
+        obj->hp_max = 2000u;
+        obj->defense = 9u;
+        fix.room.view[0x2Eu].flags |= YT2_ROOM_CELL_OBJECT;
+        fix.room.view[0x2Eu].misc = 10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 16u; /* POISON ARROW */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(obj->hp == 1979u);
+        CHECK(obj->clip == 0u); /* consumed by draw */
+        CHECK(frames > 0u);
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_room_object *obj;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.save.party.roster[7].current.combat.magic_points = 100u;
+        fix.save.party.ore[0] = 0x10u;
+        fix.save.party.nuore[0] = 0x10u;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 99u;
+        obj->hp = 2000u;
+        obj->hp_max = 2000u;
+        obj->defense = 9u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 4u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 43u;
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(obj->hp == 2000u);
         test_formal_free(&fix);
     }
     return test_failures == 0;

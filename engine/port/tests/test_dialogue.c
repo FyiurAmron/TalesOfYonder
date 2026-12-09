@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "yt2/dialogue.h"
+#include "yt2/spells.h"
 #include "yt2/text.h"
 #include "yt2/endian.h"
 
@@ -877,6 +878,207 @@ int test_dialogue(void)
         CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 23u, 1));
         CHECK(!yt2_dialogue_bonus_spend(&dlg, &party12.roster[0], 0u, -1));
     }
+
+    /* Cast spell list/record (sub_0E30F/sub_0E3ED/fn_0D25E fields). */
+    {
+        size_t big = 0x1B0000u;
+        uint8_t *world2 = calloc(1, big);
+        yt2_party party13;
+        yt2_cast_spell record;
+        yt2_cast_entry entries[8];
+        unsigned int count;
+
+        CHECK(world2 != NULL);
+        memset(&party13, 0, sizeof(party13));
+        party13.assigned[0] = 1u;
+        party13.roster[0].spellbook[0] = 0xE000u; /* spells 1,2,3, B1 encoding */
+        party13.roster[0].current.combat.magic_points = 10u;
+        party13.nuore[2] = 0x05u; /* 500 BCD */
+        /* spell 1: HEAL-like (mp3 nuore2 fx18 status10 amt82 flags 9000/8000) */
+        {
+            uint8_t *r = world2 + YT2_SPELLS_OFFSET;
+            memcpy(r, "HEAL", 4u);
+            yt2_write_u16(r + 0x18u, 3u);
+            yt2_write_u16(r + 0x1Au, 2u);
+            yt2_write_u16(r + 0x20u, 18u);
+            yt2_write_u16(r + 0x22u, 10u);
+            yt2_write_u16(r + 0x24u, 82u);
+            yt2_write_u16(r + 0x46u, 0x9000u);
+            yt2_write_u16(r + 0x48u, 0x8000u);
+        }
+        /* spell 2: mp too dear. spell 3: explore-dim flags2, formal-dim flags1. */
+        {
+            uint8_t *r = world2 + YT2_SPELLS_OFFSET + 80u;
+            memcpy(r, "BIG", 3u);
+            yt2_write_u16(r + 0x18u, 20u);
+        }
+        {
+            uint8_t *r = world2 + YT2_SPELLS_OFFSET + 160u;
+            memcpy(r, "ODD", 3u);
+            yt2_write_u16(r + 0x18u, 1u);
+            yt2_write_u16(r + 0x46u, 0x0400u);
+            yt2_write_u16(r + 0x48u, 0x2000u);
+        }
+        CHECK(yt2_dialogue_spell_record(world2, big, 1u, &record) ==
+              YT2_STATUS_OK);
+        CHECK(strcmp(record.name, "HEAL") == 0);
+        CHECK(record.mp_cost == 3u && record.nuore_cost == 2u &&
+              record.ore_cost == 0u);
+        CHECK(record.fx == 18u && record.status == 10u &&
+              record.amount == 82u);
+        CHECK(record.flags1 == 0x9000u && record.flags2 == 0x8000u);
+        CHECK(yt2_dialogue_spell_record(world2, big, 0u, &record) ==
+              YT2_STATUS_ERROR);
+        CHECK(yt2_dialogue_spell_record(world2, big, 106u, &record) ==
+              YT2_STATUS_ERROR);
+
+        count = yt2_dialogue_spell_list(world2, big, &party13,
+                                        &party13.roster[0], 0, entries, 8u);
+        CHECK(count == 3u);
+        CHECK(entries[0].id == 1u && entries[0].color == 0x0Fu);
+        CHECK(entries[1].id == 2u && entries[1].color == 6u);
+        CHECK(entries[2].id == 3u && entries[2].color == 6u);
+        count = yt2_dialogue_spell_list(world2, big, &party13,
+                                        &party13.roster[0], 1, entries, 8u);
+        CHECK(count == 3u);
+        CHECK(entries[0].color == 0x0Fu);
+        CHECK(entries[2].color == 6u);
+        /* Dead caster: everything dim. */
+        party13.roster[0].status = 0x40u;
+        count = yt2_dialogue_spell_list(world2, big, &party13,
+                                        &party13.roster[0], 0, entries, 8u);
+        CHECK(count == 3u && entries[0].color == 6u);
+        /* Worn rings never enter the cast list: sub_0E30F builds it
+           from spellbook bits only (fn_17F76 -> sub_17FD1, +0xCA),
+           with no equipment scan. A worn Copper Ring (168) changes
+           nothing even though its param row carries +4 = spell 76. */
+        party13.roster[0].status = 0u;
+        party13.roster[0].equipment[0].id = 168u;
+        party13.roster[0].equipment[0].count = 1u;
+        count = yt2_dialogue_spell_list(world2, big, &party13,
+                                        &party13.roster[0], 0, entries, 8u);
+        CHECK(count == 3u);
+        CHECK(entries[0].id == 1u && entries[1].id == 2u &&
+              entries[2].id == 3u);
+        free(world2);
+    }
+
+    /* fn_1C738 solver helpers + ward/teleport tables (sub_1DAF0). */
+    {
+        yt2_cast_spell rec;
+        yt2_party party14;
+        int dx = 9;
+        int dy = 9;
+        unsigned int dist = 99u;
+
+        memset(&rec, 0, sizeof(rec));
+        /* fn_15D89 with an explicit roll. */
+        CHECK(yt2_dialogue_spell_roll_damage(100u, 40u, 10u, 0u) == 6u);
+        CHECK(yt2_dialogue_spell_roll_damage(100u, 40u, 10u, 61u) == 0u);
+        CHECK(yt2_dialogue_spell_roll_damage(30u, 40u, 10u, 0u) == 0u);
+        CHECK(yt2_dialogue_spell_roll_damage(100u, 40u, 0u, 0u) == 0u);
+        CHECK(yt2_dialogue_spell_roll_damage(41u, 40u, 10u, 1u) == 1u);
+        /* Status bits skip bits the monster is immune to (+0x96). */
+        rec.flagsA0 = 0x8400u;
+        CHECK(yt2_dialogue_spell_status_bits(&rec, 0x8000u) == 0x0400u);
+        CHECK(yt2_dialogue_spell_status_bits(&rec, 0u) == 0x8400u);
+        /* Immunity zero gates (low words + 0x10). */
+        rec.flagsA0 = 0x0008u;
+        CHECK(yt2_dialogue_spell_zeroed(&rec, 0x0008u));
+        CHECK(!yt2_dialogue_spell_zeroed(&rec, 0u));
+        rec.flagsA0 = 0x0010u;
+        CHECK(yt2_dialogue_spell_zeroed(&rec, 0x0010u) == 1);
+        /* Resistance halving gate (+0x98 vs flags3). */
+        rec.flags3 = 0x2000u;
+        CHECK(yt2_dialogue_spell_resisted(&rec, 0x2000u) == 1);
+        CHECK(yt2_dialogue_spell_resisted(&rec, 0x4000u) == 0);
+        /* Stat drain priority: hp, attack base, initiative, defense,
+           attack multiplier. */
+        rec.flagsA0 = 0x0020u;
+        CHECK(yt2_dialogue_spell_drain_stat(&rec) == 5u);
+        rec.flagsA0 = 0x0220u;
+        CHECK(yt2_dialogue_spell_drain_stat(&rec) == 1u);
+        rec.flagsA0 = 0u;
+        CHECK(yt2_dialogue_spell_drain_stat(&rec) == 0u);
+        /* Ward cast (loc_1C8C1): slot/duration/9469 bits. */
+        memset(&party14, 0, sizeof(party14));
+        memset(&rec, 0, sizeof(rec));
+        rec.w80 = 3u;
+        rec.w82 = 15u;
+        CHECK(yt2_dialogue_ward_cast(&party14, &rec));
+        CHECK(party14.ward_timers[2] == 15u);
+        CHECK((party14.transfer_flags & 0x8040u) == 0x8040u);
+        rec.w80 = 7u;
+        CHECK(!yt2_dialogue_ward_cast(&party14, &rec));
+        /* Teleport bays (loc_1C97E direction tables). */
+        memset(&rec, 0, sizeof(rec));
+        rec.w8c = 2u;
+        yt2_dialogue_teleport_step(&rec, 0x8000u, &dx, &dy, &dist);
+        CHECK(dx == 0 && dy == -1 && dist == 2u);
+        yt2_dialogue_teleport_step(&rec, 0x1000u, &dx, &dy, &dist);
+        CHECK(dx == 1 && dy == 0);
+        memset(&rec, 0, sizeof(rec));
+        rec.w8e = 3u;
+        yt2_dialogue_teleport_step(&rec, 0x8000u, &dx, &dy, &dist);
+        CHECK(dx == 0 && dy == 1 && dist == 3u);
+        memset(&rec, 0, sizeof(rec));
+        rec.w94 = 2u;
+        yt2_dialogue_teleport_step(&rec, 0x8000u, &dx, &dy, &dist);
+        CHECK(dist == 0u);
+    }
+
+
+    /* Cursor placement helpers (fn_15A56 validity, pack add). */
+    {
+        yt2_character member;
+        uint8_t def[26];
+
+        memset(&member, 0, sizeof(member));
+        memset(def, 0, sizeof(def));
+        CHECK(yt2_dialogue_cursor_valid(def));
+        yt2_write_u16(def + 12, 1u);
+        CHECK(!yt2_dialogue_cursor_valid(def));
+        CHECK(!yt2_dialogue_cursor_valid(NULL));
+        CHECK(yt2_dialogue_pack_add(&member, 55u, 1u));
+        CHECK(member.pack[0].id == 55u && member.pack[0].count == 1u);
+        CHECK(yt2_dialogue_pack_add(&member, 55u, 2u));
+        CHECK(member.pack[0].count == 3u);
+        CHECK(yt2_dialogue_pack_add(&member, 9u, 0u));
+        CHECK(member.pack[1].id == 9u && member.pack[1].count == 1u);
+        for (unsigned int i = 2u; i < YT2_PACK_SLOTS; i++) {
+            member.pack[i].id = (uint16_t)(100u + i);
+            member.pack[i].count = 1u;
+        }
+        CHECK(!yt2_dialogue_pack_add(&member, 77u, 1u));
+    }
+
+    /* Keyring accumulation and match (fn_1C09C/fn_19CD2). */
+
+    /* Missile shade table (sub_1AA4A): POISON ARROW's table
+       19 59 C9 maps rows 1/5/12 to row 9. */
+    {
+        static const uint8_t src[6] = {0x19u, 0x59u, 0xC9u, 0u, 0u, 0u};
+        static const uint8_t clear_src[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+        static const uint8_t hole_src[6] = {0x1Fu, 0u, 0u, 0u, 0u, 0u};
+        uint16_t map[16];
+
+        yt2_dialogue_shade_map(src, map);
+        CHECK(map[0] == 0x0109u && map[1] == 0x0509u && map[2] == 0x0C09u);
+        CHECK(yt2_dialogue_shade_pixel(0x19u, map) == 0x99u);
+        CHECK(yt2_dialogue_shade_pixel(0x59u, map) == 0x99u);
+        CHECK(yt2_dialogue_shade_pixel(0xC9u, map) == 0x99u);
+        CHECK(yt2_dialogue_shade_pixel(0x29u, map) == 0x29u);
+        CHECK(yt2_dialogue_shade_pixel(0x05u, map) == 0x05u);
+        yt2_dialogue_shade_map(clear_src, map);
+        CHECK(yt2_dialogue_shade_pixel(0x19u, map) == 0x19u);
+        yt2_dialogue_shade_map(hole_src, map);
+        CHECK(yt2_dialogue_shade_pixel(0x12u, map) == 0xFFu);
+        CHECK(yt2_dialogue_shade_pixel(0x25u, map) == 0x25u);
+    }
+
+    /* Transfer/password/stair-card tables (D46Dh/E01Dh/C34Bh). */
+
+    /* Item-use legs (fn_19B42 branches): potions, scrolls, prices. */
 
     /* Bad NPC ids fail cleanly. */
     CHECK(yt2_dialogue_open(bytes, size, &party, 4000u, &dialogue) ==

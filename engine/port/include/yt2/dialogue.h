@@ -291,13 +291,143 @@ void yt2_dialogue_bonus_copy_back(yt2_dialogue *dialogue,
 int yt2_dialogue_bonus_spend(yt2_dialogue *dialogue, yt2_character *speaker,
                              unsigned int id, int delta);
 
-/* fn_0BCB3 wait dismissal: eligibility refresh (fn_0B7DD), then
-   restore the arm-entry record (loc_0BCE8). */
-void yt2_dialogue_challenge_dismiss(const uint8_t *bytes, size_t size,
-                                    yt2_party *party, yt2_dialogue *dialogue,
-                                    yt2_character *speaker, int quest_live);
+/*
+ * Cast spell records (fn_0D25E loads WORLD spells at 0x1AA65E, 80-byte
+ * records): name, costs (MP/nuore/ore words 12/13/14), effect words
+ * 16..19 and flag words 35/36/38.
+ */
+typedef struct yt2_cast_spell {
+    char name[22];
+    uint16_t mp_cost;
+    uint16_t nuore_cost;
+    uint16_t ore_cost;
+    uint16_t fx;     /* +0x20 (v_5A76) */
+    uint16_t status; /* +0x22 (v_5A78) */
+    uint16_t amount; /* +0x24 (v_5A7A) */
+    uint16_t aux;    /* +0x26 (v_5A7C) */
+    uint16_t word20; /* +0x28 (v_5A7E) */
+    uint16_t w74;    /* +0x1E (v_5A74): species gate word */
+    uint16_t req_level; /* +0x16 (v_5A6C): LEARN level requirement */
+    uint16_t w80;    /* +0x2A (v_5A80): ward slot / SFX id */
+    uint16_t w82;    /* +0x2C (v_5A82): ward duration / SFX id */
+    uint16_t w84;    /* +0x2E (v_5A84): solver multiplier / fixed roll */
+    uint16_t w86;    /* +0x30 (v_5A86): cursor-spell value word */
+    uint16_t w88;    /* +0x32 (v_5A88): cursor random range low */
+    uint16_t w8a;    /* +0x34 (v_5A8A): status step/cooldown word */
+    uint16_t w8c;    /* +0x36 (v_5A8C): teleport distance bay A */
+    uint16_t w8e;    /* +0x38 (v_5A8E): teleport distance bay B */
+    uint16_t w90;    /* +0x3A (v_5A90): teleport distance bay C */
+    uint16_t w92;    /* +0x3C (v_5A92): teleport distance bay D */
+    uint16_t w94;    /* +0x3E (v_5A94): teleport straight distance */
+    uint16_t w96;    /* +0x40 (v_5A96): mark/return member offset */
+    uint16_t w98;    /* +0x42 (v_5A98): status cooldown word */
+    uint16_t w9a;    /* +0x44 (v_5A9A) */
+    uint16_t flags1; /* +0x46 (v_5A9C) */
+    uint16_t flags2; /* +0x48 (v_5A9E): fn_1C738 family dispatch */
+    uint16_t flagsA0; /* +0x4A (v_5AA0): solver status/drain word */
+    uint16_t flags3; /* +0x4C (v_5AA2) */
+    uint8_t shade[6]; /* +0x36: missile shade table bytes (0C28h) */
+    uint8_t shade_burst[6]; /* +0x3C: burst-strike shade (5A92h) */
+} yt2_cast_spell;
 
+/* Missile shade mapping (sub_1AA4A via fn_19E12): six source
+   bytes build a 16-entry row map; a pixel remaps when its high
+   nibble equals an entry's brow (blow 0xF = transparent). */
+void yt2_dialogue_shade_map(const uint8_t src[6], uint16_t map[16]);
+uint8_t yt2_dialogue_shade_pixel(uint8_t pixel, const uint16_t map[16]);
 
+/*
+ * Monster-spell solver pieces (sub_1DAF0/sub_1D7FC, deterministic
+ * parts; the margin roll itself is combat's RNG):
+ * roll damage from caster base vs monster defense at margin `roll`
+ * (fn_15D89 with an explicit roll), the status bits a spell applies
+ * against the monster's +0x96 immunity word, the immunity zero gate,
+ * the resistance halving gate (+0x98), and the stat-drain selector
+ * (0 none, 1 hp, 2 attack base, 3 initiative, 4 defense, 5 attack
+ * multiplier).
+ */
+uint16_t yt2_dialogue_spell_roll_damage(uint16_t base, uint16_t defense,
+                                        uint16_t mult, uint16_t roll);
+uint16_t yt2_dialogue_spell_status_bits(const yt2_cast_spell *record,
+                                        uint16_t vuln_status);
+int yt2_dialogue_spell_zeroed(const yt2_cast_spell *record,
+                              uint16_t vuln_status);
+int yt2_dialogue_spell_resisted(const yt2_cast_spell *record,
+                                uint16_t vuln_resist);
+unsigned int yt2_dialogue_spell_drain_stat(const yt2_cast_spell *record);
+
+/*
+ * Ward cast (loc_1C8C1, flags2 0x80): slot w80 (1..6) stores duration
+ * w82 into the party header ward timers (+0x34) and sets the overall
+ * 0x8000 bit plus the slot bit in transfer_flags (v_9469).  Returns
+ * nonzero when the slot was valid.  yt2_party_ward_tick (room clock)
+ * expires timers one unit per clock tick.
+ */
+int yt2_dialogue_ward_cast(yt2_party *party, const yt2_cast_spell *record);
+
+/* Teleport direction (loc_1C97E bays): step vector for the first
+   nonzero distance bay, by facing word (0x8000/0x4000/0x1000/0x2000);
+   {0,0} when no bay applies (straight bay handled by the caller). */
+void yt2_dialogue_teleport_step(const yt2_cast_spell *record,
+                                uint16_t facing, int *dx, int *dy,
+                                unsigned int *distance);
+
+int yt2_dialogue_spell_record(const uint8_t *bytes, size_t size,
+                              unsigned int id, yt2_cast_spell *record);
+
+/* One cast-list entry (sub_0E30F): spell id, eligibility color
+   (6 = dim, 0x0F = castable), MP/nuore/ore costs. */
+typedef struct yt2_cast_entry {
+    unsigned int id;
+    unsigned int color;
+    uint16_t mp_cost;
+    uint16_t nuore_cost;
+    uint16_t ore_cost;
+} yt2_cast_entry;
+
+#define YT2_CAST_MAX_SPELLS 105u
+
+/* Build the cast list for `member` (sub_0E30F + sub_0E3ED). */
+unsigned int yt2_dialogue_spell_list(const uint8_t *bytes, size_t size,
+                                     const yt2_party *party,
+                                     const yt2_character *member, int formal,
+                                     yt2_cast_entry *out, unsigned int max);
+
+/*
+ * Transfers (fn_0A4B6 over the D46Dh table): destination record by
+ * search id, and the E01Dh password gate behind flag-0x2000 entries.
+ */
+typedef struct yt2_transfer {
+    uint16_t x;
+    uint16_t y;
+    uint16_t facing;
+    uint16_t sfx;
+    uint16_t music;
+    uint16_t unk0c; /* [si+0Ch] -> v_94A3 (party header +0x54) */
+    uint16_t flags;
+} yt2_transfer;
+
+int yt2_dialogue_transfer(unsigned int id, yt2_transfer *out);
+
+/* Password entry for a transfer id: bank word index + mask into the
+   quest bank, prompt dialog id, message-only flag, expected answer. */
+int yt2_dialogue_transfer_password(unsigned int id, unsigned int *bank_word,
+                                   uint16_t *mask, unsigned int *dialog,
+                                   int *message_only, const char **answer);
+
+/* Password prompt lines (dialogs 26..30, 36..38): two lines. */
+int yt2_dialogue_password_prompt(unsigned int dialog, char lines[2][24]);
+
+/* Stairs interlude cards (C34Bh): lines for card `index`. */
+int yt2_dialogue_stair_card(unsigned int index, const char *const **lines,
+                            unsigned int *count);
+
+/* Item-use legs (fn_19B42 branches): potion drink by item id, scroll
+   effect by def (percent of max), sell price with barter discount,
+   enhance/repair eligibility (fn_0B20D/fn_0B2D2 shapes).  Potion and
+   scroll apply return 1 when the effect landed, 0 when blocked. */
+int yt2_dialogue_potion_apply(yt2_character *member, unsigned int id);
+int yt2_dialogue_scroll_apply(yt2_character *member, const uint8_t *def);
 uint32_t yt2_dialogue_sell_price(const yt2_character *opener,
                                  const uint8_t *def);
 /* fn_0CD82's other buffer (0B2Ah): the shop-stock price at the same
@@ -307,9 +437,45 @@ uint32_t yt2_dialogue_sell_price(const yt2_character *opener,
 uint32_t yt2_dialogue_buy_price(const yt2_character *opener,
                                 const uint8_t *def);
 int yt2_dialogue_enhance_eligible(const yt2_dialogue *dialogue,
-                                      const uint8_t *def);
+                                  const uint8_t *def);
 int yt2_dialogue_repair_eligible(const uint8_t *def);
+
+/*
+ * Camp rest core (fn_0E7B2 loc_0E863/loc_0E994, shared by SAFE
+ * HAVEN and the explore camp): clock advance with date
+ * rollover, food consumption (pool slot first, then assigned
+ * packs; item ids 0x36..0x40, fn_0CE82 range), and the percent
+ * heal (sub_0EAAB: stats restored from maximum except HP/MP,
+ * which gain (100/fit)*eaten percent of max).  Returns the food
+ * eaten count from the rest; the advance helper returns the
+ * (possibly rolled) date state via the party fields.
+ */
+/* Cursor-spell placement (fn_0A444/fn_15A56): drop validity is
+   the staged def word at +12 bit 0 clear; placement stacks the
+   created unit onto the caster's pack (existing stack else first
+   empty slot).  Returns nonzero when placed/valid. */
+int yt2_dialogue_cursor_valid(const uint8_t *def);
+int yt2_dialogue_pack_add(yt2_character *member, unsigned int id,
+                          unsigned int count);
+
+
+/* camp_rest with the fn_0CE82 container leg: food inside member
+   bags' stores (depth <= 3) is eaten too. */
+unsigned int yt2_dialogue_camp_rest_ex(yt2_party *party,
+                                       const yt2_items *items,
+                                       uint8_t *stores,
+                                       size_t stores_size);
+
+/* Container leg of the header-item flags_b seed (fn_07C4A entry). */
 void yt2_dialogue_seed_bags(yt2_party *party, const yt2_items *items,
                             uint8_t *stores, size_t stores_size,
                             yt2_dialogue *dialogue);
+
+/* fn_0BCB3 wait dismissal: eligibility refresh (fn_0B7DD), then
+   restore the arm-entry record (loc_0BCE8). */
+void yt2_dialogue_challenge_dismiss(const uint8_t *bytes, size_t size,
+                                    yt2_party *party, yt2_dialogue *dialogue,
+                                    yt2_character *speaker, int quest_live);
+
+
 #endif /* YT2_DIALOGUE_H */

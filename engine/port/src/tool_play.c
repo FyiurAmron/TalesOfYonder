@@ -1693,8 +1693,17 @@ static void session_key(play_state *state, const yt2_input_event *event,
             session_drain_sfx(state);
             return;
         }
+        if (ascii == 'C' && state->have_combat) {
+            /* Cast UI (loc_00758): combat owns the gate/buzz paths. */
+            if (yt2_combat_key(&state->combat, ascii, explore_present,
+                               state) == YT2_STATUS_OK) {
+                explore_flush_save(state);
+            }
+            session_drain_sfx(state);
+            return;
+        }
         if ((ascii == 0x1Bu || ascii == 'N') && state->have_combat &&
-            state->combat.chest_prompt) {
+            (state->combat.chest_prompt || state->combat.cast_open)) {
             /* Prompt cancel (fn_0795E ax 0); silent elsewhere. */
             if (yt2_combat_key(&state->combat, ascii, explore_present,
                                state) == YT2_STATUS_OK) {
@@ -1744,7 +1753,6 @@ static void session_key(play_state *state, const yt2_input_event *event,
         }
         if (ascii == 'R' ||
             ascii == 'S' ||
-            ascii == 'C' ||
             ascii == 'A' || ascii == 'V' ||
             ascii == ' ') {
             fprintf(stderr, "play: explore key %02X unported\n", ascii);
@@ -2398,6 +2406,25 @@ static int run_session(play_state *state, yt2_folder_out *out,
                idle present the palette over the settled frame. */
             idle_explore = !modal_frozen &&
                            (state->room.f5064 & 0x1000u) == 0u;
+            /* Explore idle pulse (loc_00083): the v_5062 0x20 latch
+               (cast/victory aftermath) runs the monster turn plus
+               volley once; a lone 0x10 (post-move turn) fires the
+               volley tail.  Never under an open combat modal. */
+            if (state->have_combat && !modal_frozen && idle_explore &&
+                (state->room.f5062 & 0x30u) != 0u &&
+                !state->combat.cast_open &&
+                !state->combat.dialogue_open &&
+                !state->combat.transfer_open &&
+                !state->combat.stairs_show) {
+                if ((state->room.f5062 & 0x20u) != 0u) {
+                    (void)yt2_combat_explore_pulse(&state->combat,
+                                                   explore_present, state);
+                } else {
+                    (void)yt2_combat_explore_volley(&state->combat,
+                                                    explore_present, state);
+                }
+                explore_flush_save(state);
+            }
             idle_formal = !modal_frozen && state->have_combat &&
                           (state->room.f5064 & 0x1000u) != 0u &&
                           state->room.rotation_phase % 3u == 0u;

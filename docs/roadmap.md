@@ -80,7 +80,11 @@ deliverable, next), host boundary = M9, **C# = M10** (the real forward effort).
   The `fn_0CB2A` eligibility arm and tail stat/XP grants are in.
   Pending dialogue polish: none outstanding. (Shop buy topics ride the object
   modal with stock chest records — verified live at the armor shop.)
-  Next is the remaining explore inputs and M9/M10 scoping,
+  Next is the f3&8 rain continuation dressing and the live
+  tier/bonus differential drives,
+=======
+  Next is the live tier/bonus differential drives,
+>>>>>>> 00ea7f6 (feat(port): f3&8 rain continuation pic bands (loc_1D426))
   the P sheet UI, 1-4/portrait inspect, and the remaining explore inputs (icon
   row, message link, modal right-click, transfer/stairs arms). Animation timing
   is in (DelayTicks pacing, idle re-render, side panel exclusion). Every slice

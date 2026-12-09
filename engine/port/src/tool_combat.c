@@ -149,6 +149,7 @@ static void tool_record_fill(yt2_room_object *obj, const uint8_t *slot)
     }
     obj->name[14] = 0;
     obj->anim_base = tool_read16(slot + 0x4C);
+    obj->species = tool_read16(slot + 0x4E);
     obj->hp_max = tool_read16(slot + 0x50);
     obj->power = tool_read16(slot + 0x52);
     obj->attack_base = tool_read16(slot + 0x54);
@@ -166,6 +167,7 @@ static void tool_record_fill(yt2_room_object *obj, const uint8_t *slot)
     obj->fx_cap = tool_read16(slot + 0x90);
     for (b = 0u; b < 6u; b++) {
         obj->shade[b] = slot[0x72u + b];
+        obj->missile_shade[b] = slot[0x78u + b];
     }
     for (b = 0u; b < 16u; b++) {
         obj->loot[b] = slot[0x7Eu + b];

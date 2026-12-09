@@ -136,6 +136,7 @@ typedef struct yt2_character {
     /* Maximum bases (+0x72/+0x76/+0x74/+0x78/+0x7A, same order). */
     uint16_t max_base[5];
     uint16_t ready;                 /* +0x1E: ready cell glyph when set */
+    uint16_t last_spell;            /* +0xC8: last spell cast (fn_0DE48) */
     uint16_t buffs[YT2_BUFF_SLOTS]; /* +0x20: buff counters, icon 0xE if any */
     uint16_t spellbook[YT2_SPELLBOOK_WORDS]; /* +0xCA bit legs */
     yt2_stats current;
@@ -163,6 +164,10 @@ typedef struct yt2_character {
        weapon rolls breakage (rand 1000 under the param-row threshold
        breaks it: counter reset, the attack fumbles). */
     uint16_t wear[3];
+    /* Mark/return store (+0xF0, loc_1CC13): party x/y/facing, the
+       header 0x50/0x52/0x54 words and transfer_flags low bits,
+       saved by the MARK cast and restored by RETURN. */
+    uint16_t mark[7];
 } yt2_character;
 
 typedef struct yt2_party {

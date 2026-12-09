@@ -266,7 +266,39 @@ typedef struct yt2_combat {
     int dialogue_object; /* chest modal opened by a dialogue record */
     int dialogue_picker_open; /* fn_0B383 member picker (dialog 10) */
     int dialogue_bonus_open; /* fn_09484 bonus-spend screen */
+    /* Transfer password editor (fn_0A834 mode 0x2000) + stairs cards. */
+    int transfer_open;
+    unsigned int transfer_pending_id;
+    unsigned int transfer_dialog;
+    char transfer_text[13];
+    unsigned int transfer_len;
+    int stairs_show;
+    yt2_palette palette_override; /* stairs-show DAC override */
+    int palette_override_on;
+    unsigned int stairs_card;
+    int exit_pending; /* stairs interlude done: quit to DOS */
+    /* Cast menu (fn_0DE48): the spell list for cast_caster. */
+    int cast_open;
+    int cast_target_open;
+    int cast_confirm_open;
+    unsigned int cast_caster; /* assigned index 1..4 */
+    unsigned int cast_page;
+    unsigned int cast_selected; /* index into cast_list */
+    unsigned int cast_count;
+    unsigned int cast_last_caster; /* roster slot (v_94BD, runtime) */
+    int spell_item_cast; /* v_5064&80h: solver damage is fixed w84 */
+    uint16_t spell_last_damage; /* v_0C36 after the last solve */
+    /* Cursor-spell arm (loc_1C933, fn_0A444 click resolution). */
+    int cast_cursor_armed;
+    int cast_cursor_confirm; /* dialog-4 drop confirm pending */
+    uint16_t cast_cursor_value; /* v_40E2 */
+    uint16_t cast_cursor_hp;    /* v_40E4 */
+    uint16_t cast_cursor_word;  /* v_40E6 */
+    yt2_cast_entry cast_list[YT2_CAST_MAX_SPELLS];
     int dialogue_picker_translate; /* picker is the translator (dialog 11) */
+    int dialogue_picker_itemuse; /* picker is a potion/scroll target */
+    unsigned int dialogue_picker_item;
+    unsigned int dialogue_picker_pack_member;
     unsigned int dialogue_pending_npc; /* speaker!=0 open awaiting pick */
     int dialogue_riddle_open;
     int dialogue_riddle_wait; /* 0 none, 1 wrong-answer wait, 2 right */
@@ -298,8 +330,6 @@ typedef struct yt2_combat {
        save index (v_9053, set by every taken/unlock access). */
     uint16_t chest_instance_next;
     uint16_t chest_save_index;
-    int dialogue_picker_itemuse;
-    unsigned int dialogue_picker_item;
 } yt2_combat;
 
 int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
@@ -329,6 +359,19 @@ int yt2_combat_fkey(yt2_combat *combat, unsigned int number,
    prompt/modal (B1's fn_073E3 owns input there). */
 void yt2_combat_formal_entry(yt2_combat *combat,
                              yt2_room_present_fn present, void *context);
+
+/*
+ * Explore idle pulse (main-loop loc_00083): with the v_5062 0x20
+ * latch set in explore, run the monster turn (fn_13056, which
+ * clears the latch and flags shooters) then the missile volley
+ * (fn_12A96).  yt2_combat_explore_volley is the volley alone (the
+ * loc_0131F tail after the post-move monster turn).  Both no-op in
+ * formal combat.
+ */
+int yt2_combat_explore_pulse(yt2_combat *combat,
+                             yt2_room_present_fn present, void *context);
+int yt2_combat_explore_volley(yt2_combat *combat,
+                              yt2_room_present_fn present, void *context);
 
 /* Re-render explore with the current overlays (repaint after a tick). */
 int yt2_combat_repaint(yt2_combat *combat, yt2_room_present_fn present,

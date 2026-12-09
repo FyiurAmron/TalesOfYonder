@@ -65,6 +65,7 @@
 #define CHARACTER_STAGE_2 0x1C8u
 #define CHARACTER_WEAR 0xBEu
 #define CHARACTER_SKILL_FLAGS 0x10Cu
+#define CHARACTER_LAST_SPELL 0xC8u
 
 /* Stat block offsets. */
 #define STAT_STRENGTH 0x00u
@@ -188,6 +189,7 @@ static void parse_character(const uint8_t *slot, yt2_character *character)
     character->experience = yt2_read_u32(slot + CHARACTER_EXPERIENCE);
     character->status = yt2_read_u16(slot + CHARACTER_STATUS);
     character->ready = yt2_read_u16(slot + CHARACTER_READY);
+    character->last_spell = yt2_read_u16(slot + CHARACTER_LAST_SPELL);
     for (unsigned int buff = 0; buff < YT2_BUFF_SLOTS; buff++) {
         character->buffs[buff] =
             yt2_read_u16(slot + CHARACTER_BUFFS + buff * 2u);
@@ -266,6 +268,9 @@ static void parse_character(const uint8_t *slot, yt2_character *character)
     for (unsigned int wear = 0; wear < 3u; wear++) {
         character->wear[wear] =
             yt2_read_u16(slot + CHARACTER_WEAR + wear * 2u);
+    }
+    for (unsigned int m = 0u; m < 7u; m++) {
+        character->mark[m] = yt2_read_u16(slot + 0xF0u + m * 2u);
     }
 }
 
@@ -395,6 +400,7 @@ static void write_character(uint8_t *slot, const yt2_character *character)
     yt2_write_u32(slot + CHARACTER_EXPERIENCE, character->experience);
     yt2_write_u16(slot + CHARACTER_STATUS, character->status);
     yt2_write_u16(slot + CHARACTER_READY, character->ready);
+    yt2_write_u16(slot + CHARACTER_LAST_SPELL, character->last_spell);
     for (unsigned int buff = 0; buff < YT2_BUFF_SLOTS; buff++) {
         yt2_write_u16(slot + CHARACTER_BUFFS + buff * 2u,
                       character->buffs[buff]);
@@ -476,6 +482,9 @@ static void write_character(uint8_t *slot, const yt2_character *character)
     for (unsigned int wear = 0; wear < 3u; wear++) {
         yt2_write_u16(slot + CHARACTER_WEAR + wear * 2u,
                       character->wear[wear]);
+    }
+    for (unsigned int m = 0u; m < 7u; m++) {
+        yt2_write_u16(slot + 0xF0u + m * 2u, character->mark[m]);
     }
 }
 

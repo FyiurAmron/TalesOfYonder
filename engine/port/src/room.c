@@ -679,6 +679,118 @@ static unsigned int room_door_check(yt2_room *room, unsigned int x,
     return 5u;
 }
 
+unsigned int yt2_room_door_check(yt2_room *room, unsigned int x,
+                                 unsigned int y, uint16_t *stamp)
+{
+    uint16_t local_stamp = 0u;
+
+    if (room == NULL) {
+        return 0u;
+    }
+    if (stamp == NULL) {
+        stamp = &local_stamp;
+    }
+    return room_door_check(room, x, y, stamp);
+}
+
+int yt2_room_door_record(const yt2_room *room, unsigned int x,
+                         unsigned int y, uint16_t words[13],
+                         int *locked_path, int *open_bit)
+{
+    uint16_t flags;
+    uint16_t data;
+    uint16_t bit = 0u;
+    unsigned int i;
+
+    if (room == NULL || words == NULL ||
+        !room_door_at(room, x, y, &flags, &data)) {
+        return 0;
+    }
+    for (i = 0u; i < 13u; i++) {
+        words[i] = 0u;
+    }
+    if ((flags & 0x8000u) != 0u) {
+        if (locked_path != NULL) {
+            *locked_path = 0;
+        }
+        room_door_data(room, data - 1u, 0, &bit, words);
+    } else if ((flags & 0x4000u) != 0u) {
+        if (locked_path != NULL) {
+            *locked_path = 1;
+        }
+        room_door_data(room, data - 1u, 1, &bit, words);
+    } else {
+        return 0;
+    }
+    if (open_bit != NULL) {
+        *open_bit = bit != 0u;
+    }
+    return 1;
+}
+
+int yt2_room_door_unlock(yt2_room *room, unsigned int x, unsigned int y)
+{
+    uint16_t flags;
+    uint16_t data;
+    unsigned int bit_index;
+    uint8_t *bytes;
+    size_t at;
+
+    if (room == NULL || room->save == NULL || room->save->bytes == NULL ||
+        !room_door_at(room, x, y, &flags, &data)) {
+        return 0;
+    }
+    if ((flags & 0x8000u) != 0u) {
+        bit_index = (unsigned int)data - 1u;
+    } else if ((flags & 0x4000u) != 0u) {
+        bit_index = (unsigned int)data - 1u + 0x260u;
+    } else {
+        return 0;
+    }
+    at = YT2_SAVE_WORLD_TABLE_OFFSET + bit_index / 8u;
+    if (at >= room->save->size) {
+        return 0;
+    }
+    bytes = room->save->bytes + YT2_SAVE_WORLD_TABLE_OFFSET;
+    bytes[bit_index / 8u] |= (uint8_t)(0x80u >> (bit_index % 8u));
+    room->save_dirty = 1;
+    return 1;
+}
+
+/* sub_0EB80 + fn_0A111: camp spot eligibility. */
+int yt2_room_camp_allowed(const yt2_room *room)
+{
+    const yt2_room_cell *cell;
+    unsigned int viewed;
+
+    if (room == NULL || room->party == NULL) {
+        return 0;
+    }
+    if ((room->party->transfer_flags & 2u) != 0u) {
+        return 0;
+    }
+    viewed = room->view[46].object;
+    if (viewed == 0x45u || viewed == 0x46u || viewed == 0x93u ||
+        viewed == 0x94u) {
+        return 0;
+    }
+    cell = yt2_room_window_cell((yt2_room *)room,
+                                (int)room->party->x, (int)room->party->y);
+    if (cell == NULL) {
+        return 1;
+    }
+    for (unsigned int a = 0u; room_actions[a][0] != 0xFFFFu; a++) {
+        if ((room_actions[a][1] & 0x8000u) != 0u) {
+            if (cell->terrain == room_actions[a][0]) {
+                return 0;
+            }
+        } else if (cell->object == room_actions[a][0]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Window cell pointer (fn_06FF0): NULL when outside the cached window. */
 static yt2_room_cell *room_window_cell(yt2_room *room, int x, int y)
 {
@@ -2001,6 +2113,7 @@ static yt2_room_object *room_object_load(yt2_room *room, unsigned int id,
                             YT2_ROOM_WINDOW_ROW_BYTES) +
                            ((obj->x - (unsigned int)room->origin_x) * 8u));
     obj->anim_base = room_def16(def, 0x1Au);
+    obj->species = room_def16(def, 0x1Cu);
     obj->pic = (uint16_t)(obj->anim_base +
                            yt2_create_rand(&room->rng_seed, room->time_word,
                                            5u));
@@ -2021,10 +2134,15 @@ static yt2_room_object *room_object_load(yt2_room *room, unsigned int id,
     obj->sfx_hit = room_def16(def, 0x2Au);
     obj->sfx_miss = room_def16(def, 0x2Cu);
     obj->range60 = room_def16(def, 0x2Eu);
+    obj->missile_sfx = room_def16(def, 0x30u);
+    obj->missile_atk = room_def16(def, 0x32u);
+    obj->missile_dmg = room_def16(def, 0x34u);
+    obj->missile_fx = room_def16(def, 0x3Eu);
     obj->over_dx = room_def16(def, 0x36u);
     obj->over_dy = room_def16(def, 0x38u);
     for (i = 0u; i < 6u; i++) {
         obj->shade[i] = def[0x40u + i];
+        obj->missile_shade[i] = def[0x46u + i];
     }
     for (i = 0u; i < 16u; i++) {
         obj->loot[i] = def[0x4Cu + i];
@@ -2784,6 +2902,26 @@ static unsigned int room_object_check(unsigned int object)
         return 3u;
     }
     return 0u;
+}
+
+int yt2_room_tile_blocked(const yt2_room *room, int x, int y, int last)
+{
+    const yt2_tile *tile;
+
+    if (room == NULL || room->world == NULL ||
+        room->world->tiles == NULL || x < 0 || y < 0 ||
+        x >= (int)YT2_WORLD_TILES_X || y >= (int)YT2_WORLD_TILES_Y) {
+        return 1;
+    }
+    tile = &room->world->tiles[y * YT2_WORLD_TILES_X + x];
+    if (tile->terrain <= 1u) {
+        if (last) {
+            return 1;
+        }
+    } else if (room_terrain_check(tile->terrain) != 0u) {
+        return 1;
+    }
+    return room_object_check(tile->object) != 0u;
 }
 
 /* fn_00ECD: monster approach collision on the world grid. */
@@ -3579,9 +3717,41 @@ int yt2_room_key(yt2_room *room, yt2_surface *surface, unsigned int scancode,
     }
 }
 
+/* sub_1002E: ward timers (v_9483..) tick down one unit per clock
+   tick here (B1 subtracts the elapsed tick count); expiry clears
+   the slot bit in v_9469 and latches v_505E 0x400. */
+static void room_ward_tick(yt2_room *room)
+{
+    static const uint16_t bits[6] = {0x0100u, 0x0080u, 0x0040u,
+                                     0x0020u, 0x0010u, 0x0008u};
+    yt2_party *party = room->party;
+    int any = 0;
+
+    if ((party->transfer_flags & 0x8000u) == 0u) {
+        return;
+    }
+    party->transfer_flags &= (uint16_t)~0x8000u;
+    for (unsigned int i = 0u; i < 6u; i++) {
+        if (party->ward_timers[i] > 0u) {
+            party->ward_timers[i]--;
+            if (party->ward_timers[i] > 0u) {
+                party->transfer_flags |= 0x8000u;
+                any = 1;
+            } else {
+                room->f505e |= 0x0400u;
+            }
+        }
+        if (party->ward_timers[i] == 0u) {
+            party->transfer_flags &= (uint16_t)~bits[i];
+        }
+    }
+    (void)any;
+}
+
 /* fn_10073: clock tick (scene +1, date rollover at the wrap). */
 static void room_clock_tick(yt2_room *room)
 {
+    room_ward_tick(room);
     room->party->scene++;
     if (room->party->scene == YT2_ROOM_SKY_ANIM_LO ||
         room->party->scene == YT2_ROOM_SKY_BACK) {
@@ -3945,53 +4115,4 @@ int yt2_room_visited_at(const yt2_room *room, unsigned int x,
                         unsigned int y)
 {
     return room_visited(room, x, y);
-}
-
-unsigned int yt2_room_door_check(yt2_room *room, unsigned int x,
-                                 unsigned int y, uint16_t *stamp)
-{
-    uint16_t local_stamp = 0u;
-
-    if (room == NULL) {
-        return 0u;
-    }
-    if (stamp == NULL) {
-        stamp = &local_stamp;
-    }
-    return room_door_check(room, x, y, stamp);
-}
-
-int yt2_room_door_record(const yt2_room *room, unsigned int x,
-                         unsigned int y, uint16_t words[13],
-                         int *locked_path, int *open_bit)
-{
-    uint16_t flags;
-    uint16_t data;
-    uint16_t bit = 0u;
-    unsigned int i;
-
-    if (room == NULL || words == NULL ||
-        !room_door_at(room, x, y, &flags, &data)) {
-        return 0;
-    }
-    for (i = 0u; i < 13u; i++) {
-        words[i] = 0u;
-    }
-    if ((flags & 0x8000u) != 0u) {
-        if (locked_path != NULL) {
-            *locked_path = 0;
-        }
-        room_door_data(room, data - 1u, 0, &bit, words);
-    } else if ((flags & 0x4000u) != 0u) {
-        if (locked_path != NULL) {
-            *locked_path = 1;
-        }
-        room_door_data(room, data - 1u, 1, &bit, words);
-    } else {
-        return 0;
-    }
-    if (open_bit != NULL) {
-        *open_bit = bit != 0u;
-    }
-    return 1;
 }

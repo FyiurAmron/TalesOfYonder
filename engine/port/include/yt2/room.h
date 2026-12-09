@@ -112,6 +112,7 @@ typedef struct yt2_room_object {
     char name[15]; /* +0x32: 14 definition bytes + NUL (byte 13 may
                     follow the NUL, like the shipped SPIDER) */
     uint16_t anim_base;         /* +0x4C: animation picture base */
+    uint16_t species;           /* +0x4E: spell species gate (def +0x1C) */
     uint16_t hp_max;            /* +0x50: hit points at spawn */
     uint16_t power;             /* +0x52: save difficulty (v_50DA) */
     uint16_t attack_base;       /* +0x54: fn_15D89 base */
@@ -122,12 +123,18 @@ typedef struct yt2_room_object {
     uint16_t fx_special;        /* +0x6E: special effect id (25%) */
     uint16_t initiative;        /* +0x56: combat queue order */
     uint16_t defense;           /* +0x58: fn_15D89 ax */
-    uint16_t range60;           /* +0x60: engage range (0: always) */
+    uint16_t range60;           /* +0x60: engage range (0: always); the
+                                   slot's missile picture id (fn_12A96) */
+    uint16_t missile_sfx;       /* +0x62: missile volley SFX */
+    uint16_t missile_atk;       /* +0x64: missile attack vs absorption */
+    uint16_t missile_dmg;       /* +0x66: missile damage base */
+    uint16_t missile_fx;        /* +0x70: missile effect id */
     uint16_t over_dx;           /* +0x68: overlay x adjust */
     uint16_t over_dy;           /* +0x6A: overlay y adjust */
     uint16_t fx_off;            /* +0x8E: member offset (0x200 arm) */
     uint16_t fx_cap;            /* +0x90: member cap offset */
     uint8_t shade[6];           /* +0x72: sprite shade bytes */
+    uint8_t missile_shade[6];   /* +0x78: volley missile shade bytes */
     uint8_t loot[16];           /* +0x7E: gold/nuore/ore/xp BCD dwords
                                    (fn_12EA0: +0 +4 +8 +12 feed v_51B6,
                                    v_5392, v_5396, v_51B2) */
@@ -290,7 +297,42 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
                     yt2_room_present_fn present, void *context);
 
 /* Reload the window cache at the party's current position. */
+/*
+ * Facing-door classification (fn_11914) and record access
+ * (fn_07727/fn_077C4 buffers) for the unlock spells and the
+ * lockpick/key item uses.  yt2_room_door_check returns the B1
+ * v_50CC code (0 = none/open) and the stamp word.  The record
+ * helper fills the 13-word door record (words[0] flags,
+ * words[1] difficulty*100), reports the 0x4000 locked path and
+ * the save world-table open bit.  yt2_room_door_unlock sets that
+ * bit (the B1 FileWrite tail); the caller relocates to restamp.
+ */
+unsigned int yt2_room_door_check(yt2_room *room, unsigned int x,
+                                 unsigned int y, uint16_t *stamp);
+int yt2_room_door_record(const yt2_room *room, unsigned int x,
+                         unsigned int y, uint16_t words[13],
+                         int *locked_path, int *open_bit);
+int yt2_room_door_unlock(yt2_room *room, unsigned int x, unsigned int y);
+
+/* Camp eligibility (sub_0EB80 + fn_0A111): nonzero when the party
+   may rest here (no toll-transfer bit, view column 46 object not
+   in the blocked set, current cell not a step-action cell). */
+int yt2_room_camp_allowed(const yt2_room *room);
+
+
 int yt2_room_relocate(yt2_room *room);
+
+/* fn_1203A: mark the current cell plus the ahead row/column visited
+   (window and save bytes).  Paired with fn_10BF6 on the embark and
+   transfer tails in B1.  The mark_visited wrapper is the teleport
+   arrival tail (loc_1CB0B) entry. */
+void yt2_room_probe_neighbours(yt2_room *room);
+void yt2_room_mark_visited(yt2_room *room);
+
+/* Teleport step legality (loc_1C97E): terrain/object destination
+   checks (fn_00E6C/fn_00EA6); intermediate steps pass terrain 0/1,
+   the final step does not.  Out of bounds blocks. */
+int yt2_room_tile_blocked(const yt2_room *room, int x, int y, int last);
 
 /* One game tick: countdowns, gates, rotation/sky/scene events. */
 int yt2_room_tick(yt2_room *room);
@@ -363,9 +405,4 @@ int yt2_room_palette(const yt2_room *room, yt2_palette *palette);
 
 int yt2_room_visited_at(const yt2_room *room, unsigned int x,
                              unsigned int y);
-unsigned int yt2_room_door_check(yt2_room *room, unsigned int x,
-                                 unsigned int y, uint16_t *stamp);
-int yt2_room_door_record(const yt2_room *room, unsigned int x,
-                             unsigned int y, uint16_t words[13],
-                             int *locked_path, int *open_bit);
 #endif /* YT2_ROOM_H */
