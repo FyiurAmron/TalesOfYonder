@@ -8810,6 +8810,188 @@ static int combat_door_find(yt2_combat *combat, const unsigned int *codes,
     return 0;
 }
 
+/*
+ * Camp staging visuals (fn_187B0 campfire paint + fn_FadeOut at
+ * loc_0E863): the group-8 campfire pic at (277,67) with SFX 1.
+ * Fades run through the presenter palette (room fade_level).
+ */
+static void combat_campfire_paint(yt2_combat *combat,
+                                  yt2_room_present_fn present,
+                                  void *context)
+{
+    const yt2_picture_group *group =
+        yt2_pictures_group(combat->pictures, 8u);
+    const uint8_t *pic =
+        group != NULL ? yt2_picture_data(combat->pictures, 8u, 8u) : NULL;
+
+    /* fn_06F86 (loc_0E816, after the fn_187B0 backdrop restore whose
+       text-rect columns fn_06F86 overwrites anyway): the side panel
+       and the compass strip clear to color 4 before the campfire
+       blit, so the first faded present shows them blank. */
+    chest_fill(combat, 240, 96, 72, 60);
+    chest_fill(combat, 241, 87, 72, 6);
+    if (pic != NULL) {
+        (void)yt2_surface_blit_transparent(combat->surface, 277, 67, pic,
+                                           group->width, group->height,
+                                           0xFFu);
+    }
+    combat_sfx(combat, 1u);
+    if (present != NULL) {
+        present(context);
+        combat_delay(combat, 2u);
+    }
+}
+
+/* DAC fade (fn_FadeOut mode 0 / fn_FadeIn mode 1): exact 63
+   passes stepping the room fade level through the presenter
+   palette, presents back-to-back like B1's DAC writes (no
+   per-pass delay; fn_PaletteFade has none).  Surface pixels
+   never change. */
+static void combat_camp_fade(yt2_combat *combat, int fade_in,
+                             yt2_room_present_fn present, void *context)
+{
+    yt2_room *room = combat->room;
+
+    if (present == NULL) {
+        room->fade_level = 63;
+        return;
+    }
+    if (!fade_in) {
+        for (int level = 62; level >= 0; level--) {
+            room->fade_level = level;
+            present(context);
+        }
+        room->fade_level = 0;
+    } else {
+        for (int level = 1; level <= 63; level++) {
+            room->fade_level = level;
+            present(context);
+        }
+        room->fade_level = 63;
+    }
+}
+
+/*
+ * Rest receipts (loc_0E8FE / loc_0E9EA tails): the hour/eaten
+ * numbers overpaint the first character in 0x0F over the 0x8A
+ * words; the interrupted lines sit at rows 108/114 in 0x0F.
+ */
+static void combat_rest_receipt(yt2_combat *combat, unsigned int hours,
+                                unsigned int eaten, int interrupted)
+{
+    char line0[24];
+    char line1[24];
+
+    snprintf(line0, sizeof(line0), "%u HOURS PASS", hours);
+    if (interrupted) {
+        combat->chest_side_panel_lines = 0u;
+        chest_side_panel_line(combat, 0u, line0,
+                              CHEST_SIDE_PANEL_COLOR, 96);
+        combat->chest_side_panel_num_color[0] = 0x0Fu;
+        chest_side_panel_line(combat, 1u, "YOUR REST IS", 0x0Fu, 108);
+        chest_side_panel_line(combat, 2u, "INTERRUPTED", 0x0Fu, 114);
+        combat->chest_side_panel_lines = 3u;
+        return;
+    }
+    snprintf(line1, sizeof(line1), "%u FOOD EATEN", eaten);
+    chest_set_side_panel(combat, line0, CHEST_SIDE_PANEL_COLOR, line1,
+                         CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+    combat->chest_side_panel_num_color[0] = 0x0Fu;
+    combat->chest_side_panel_num_color[1] = 0x0Fu;
+}
+
+/*
+ * Rest finish shared by the general camp and SAFE HAVEN tails
+ * (loc_0E8FE / loc_0E994): save the party, repaint at black (the
+ * fade level is still 0), then overpaint the hour/eaten digits in
+ * 0x0F opaque over the template X cells and present at black
+ * before the fade-in.  Interrupted rests paint the YOUR REST IS /
+ * INTERRUPTED lines at y 108/114 and leave row 102 blank.
+ */
+static void combat_rest_finish(yt2_combat *combat,
+                               yt2_room_present_fn present, void *context)
+{
+    yt2_room *room = combat->room;
+    char digit[2];
+
+    combat_dialogue_save_party(combat);
+    (void)yt2_combat_repaint(combat, present, context);
+    digit[1] = '\0';
+    digit[0] = combat->chest_side_panel[0][0];
+    yt2_text_draw_opaque(combat->surface, 240, 96, digit, 0x0Fu, 0x04u);
+    if ((room->f5064 & 0x1000u) == 0u) {
+        digit[0] = combat->chest_side_panel[1][0];
+        yt2_text_draw_opaque(combat->surface, 240, 102, digit, 0x0Fu,
+                             0x04u);
+    } else {
+        chest_fill(combat, 240, 102, 72, 18);
+        yt2_text_draw_opaque(combat->surface, 240, 108,
+                             combat->chest_side_panel[1], 0x0Fu, 0x04u);
+        yt2_text_draw_opaque(combat->surface, 240, 114,
+                             combat->chest_side_panel[2], 0x0Fu, 0x04u);
+    }
+    if (present != NULL) {
+        present(context);
+    }
+}
+
+/*
+ * General camp (fn_0E7B2 without the 505E 2 safe bit): eligibility,
+ * campfire paint + fade, then up to 8 hourly monster turns;
+ * formal contact interrupts (loc_0E8FE receipt, no heal),
+ * otherwise the food heal runs.
+ */
+static int combat_camp_rest(yt2_combat *combat,
+                            yt2_room_present_fn present, void *context)
+{
+    yt2_room *room = combat->room;
+    yt2_party *party = room->party;
+    unsigned int hours = 0u;
+
+    if (combat->cast_cursor_armed) {
+        return YT2_STATUS_OK; /* fn_0E7B2 head: cursor armed, no-op */
+    }
+    if (!yt2_room_camp_allowed(room)) {
+        chest_set_side_panel(combat, "YOU CAN NOT",
+                             CHEST_SIDE_PANEL_COLOR, "REST HERE",
+                             CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+        combat_sfx(combat, 3u);
+        return yt2_combat_repaint(combat, present, context);
+    }
+    combat_campfire_paint(combat, present, context);
+    combat_camp_fade(combat, 0, present, context);
+    for (unsigned int i = 0u; i < 8u; i++) {
+        yt2_room_monster_turn(room);
+        if ((room->f5064 & 0x1000u) != 0u) {
+            break;
+        }
+        yt2_dialogue_camp_advance(party, 0x3Cu);
+        hours++;
+    }
+    if ((room->f5064 & 0x1000u) != 0u) {
+        combat_rest_receipt(combat, hours + 1u, 0u, 1);
+    } else {
+        combat_flush_staged(combat);
+        unsigned int eaten = yt2_dialogue_camp_rest_ex(
+            party, combat->items, combat->paperdoll.store_base,
+            combat->paperdoll.store_size);
+        /* fn_0E7B2 tail (swreg.asm:20202): fn_0ABEC recomputes the
+           skill means/flags after the heal (the interrupt branch
+           at loc_0E8FE never reaches it).  Verified against
+           executable B1 save bytes. */
+        yt2_room_update_skill_flags(party);
+
+        combat_rest_receipt(combat, hours, eaten, 0);
+    }
+    combat_rest_finish(combat, present, context);
+    combat_camp_fade(combat, 1, present, context);
+    if ((room->f5064 & 0x1000u) != 0u && !combat->death_pending) {
+        /* Rest tail (swreg.asm:20149): formal loop takes over. */
+        yt2_combat_formal_entry(combat, present, context);
+        (void)yt2_combat_repaint(combat, present, context);
+    }
+    return YT2_STATUS_OK;
+}
 
 static int combat_spell_hit(yt2_combat *combat, const yt2_character *caster,
                             const yt2_cast_spell *record,
@@ -9364,6 +9546,7 @@ static void combat_spell_flight8(yt2_combat *combat,
     free(bg);
 }
 
+
 /* loc_1CA3A: cast fizzle (SFX 3, side-panel receipt). */
 static void combat_cast_fail(yt2_combat *combat)
 {
@@ -9686,6 +9869,30 @@ static int combat_cast_execute(yt2_combat *combat, int target,
             yt2_room_relocate(combat->room);
         } else {
             combat_cast_fail(combat);
+        }
+    } else if ((record.flags2 & 0x0002u) != 0u) {
+        /* loc_1CD3D SAFE HAVEN: fn_0E7B2 with 505E 2 set (safe-rest
+           path: clock +0x1E0, food heal, no monster loop).  A
+           cursor-armed cast returns instantly in B1.  Formal casts
+           advance the clock and interrupt (no heal). */
+        if (!combat->cast_cursor_armed) {
+            combat_camp_fade(combat, 0, present, context);
+            yt2_dialogue_camp_advance(party, 0x1E0u);
+            if (formal) {
+                combat_rest_receipt(combat, 8u, 0u, 1);
+            } else {
+                unsigned int eaten;
+
+                combat_flush_staged(combat);
+                eaten = yt2_dialogue_camp_rest_ex(
+                    party, combat->items, combat->paperdoll.store_base,
+                    combat->paperdoll.store_size);
+                /* Same fn_0ABEC camp tail as combat_camp_rest. */
+                yt2_room_update_skill_flags(party);
+                combat_rest_receipt(combat, 8u, eaten, 0);
+            }
+            combat_rest_finish(combat, present, context);
+            combat_camp_fade(combat, 1, present, context);
         }
     } else if ((record.flags2 & 0x0001u) != 0u) {
         /* loc_1CD57 UNLOCK MAGIC: magic-locked door (codes 2/3). */
@@ -10786,8 +10993,12 @@ static void combat_transport_grid_dims(const yt2_party *party,
  * Transport grid overlay (fn_19299 paint): pic19 tile field over
  * the viewport, visited cells redrawn with terrain/object pics
  * (sub_1973D) under the sub_1922E/sub_1924B gates (same-map, or
- * party mode 1 with cell mode 2; the mode byte is the tile flags
- * byte, zero in file data), facing arrow at (116,72) (sub_1995A).
+ * party mode 1 with cell mode 2).  The mode byte (sub_1924B) is
+ * read from the save tile chunk at AFFD (byte 5 of the 6-byte
+ * tile read); B2's save never stamps tile flags, and the file
+ * flags byte is zero throughout, so the gate reduces to
+ * same-map in practice — B2 reads the file flags byte directly.
+ * Facing arrow at (116,72) (sub_1995A).
  */
 static void combat_transport_grid_paint(yt2_combat *combat)
 {
@@ -11285,6 +11496,16 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
         }
         /* Cast UI (loc_00758). */
         return combat_cast_open(combat, present, context);
+    } else if (ascii == 'Z') {
+        if (combat->chest_open || combat->chest_prompt) {
+            return YT2_STATUS_OK;
+        }
+        /* ZZZ rest (loc_006FD fn_0E7B2). */
+        return YT2_STATUS_OK;
+    } else if (ascii == 'R') {
+        /* R rest (loc_006FD fn_0E7B2).  The Z key itself is ignored
+           (tbl entry loc_00817); ZZZ rests only as the mouse icon. */
+        return combat_camp_rest(combat, present, context);
     } else if (ascii == 'F' || ascii == 'B' || ascii == 'L' ||
                ascii == 'R') {
         unsigned int scancode = YT2_ROOM_SCAN_UP;
@@ -11746,9 +11967,10 @@ static int chest_explore_click(yt2_combat *combat, int x, int y, int right,
             /* Sun cast (loc_00758 via the spell icon). */
             return combat_cast_open(combat, present, context);
         }
-        /* ZZZ rest (fn_0E7B2) stays deferred (B1 explore D is cast
-           too; B2's D-menu is kept as a shipped convenience until
-           cast ships — cast now ships, rest does not). */
+        if (verb == 3u) {
+            /* ZZZ rest icon (fn_0E7B2). */
+            return combat_camp_rest(combat, present, context);
+        }
         return YT2_STATUS_OK;
     }
     if (hit == 2u) {

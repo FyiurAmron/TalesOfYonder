@@ -1191,6 +1191,80 @@ int test_dialogue(void)
 
     /* Item-use legs (fn_19B42 branches): potions, scrolls, prices. */
 
+    /* Camp rest core (fn_0E7B2): clock rollover, food search and
+       the percent heal. */
+    {
+        yt2_party party15;
+
+        memset(&party15, 0, sizeof(party15));
+        party15.scene = 0x500u;
+        party15.day = 30u;
+        party15.month = 12u;
+        party15.year = 5u;
+        yt2_dialogue_camp_advance(&party15, 0x1E0u);
+        /* Camp wrap (loc_0E8AE): month 13 increments the year but is
+           not reset to 1 (unlike the step clock fn_10073). */
+        CHECK(party15.scene == 0x0140u && party15.day == 1u &&
+              party15.month == 13u && party15.year == 6u);
+        party15.scene = 100u;
+        party15.day = 7u;
+        yt2_dialogue_camp_advance(&party15, 0x1E0u);
+        CHECK(party15.scene == 580u && party15.day == 7u);
+
+        /* fn_19593 on the wrap: assigned transport counters zero,
+           stopping at the first empty assigned slot. */
+        party15.assigned[0] = 1u;
+        party15.assigned[1] = 0u;
+        party15.assigned[2] = 3u;
+        party15.roster[0].transport[0] = 3u;
+        party15.roster[0].transport[3] = 2u;
+        party15.roster[2].transport[1] = 5u;
+        party15.scene = 0x500u;
+        yt2_dialogue_camp_advance(&party15, 0x1E0u);
+        CHECK(party15.roster[0].transport[0] == 0u &&
+              party15.roster[0].transport[3] == 0u);
+        CHECK(party15.roster[2].transport[1] == 5u);
+
+        party15.assigned[2] = 0u;
+        party15.assigned[0] = 1u;
+        party15.assigned[1] = 2u;
+        party15.roster[0].current.combat.hit_points = 10u;
+        party15.roster[0].maximum.combat.hit_points = 100u;
+        party15.roster[0].current.combat.magic_points = 0u;
+        party15.roster[0].maximum.combat.magic_points = 50u;
+        party15.roster[0].current.attributes.strength = 5u;
+        party15.roster[0].maximum.attributes.strength = 20u;
+        party15.roster[0].status = 0x8000u;
+        party15.roster[1].current.combat.hit_points = 10u;
+        party15.roster[1].maximum.combat.hit_points = 100u;
+        party15.roster[1].pack[0].id = 60u;
+        party15.roster[1].pack[0].count = 1u;
+        party15.pool[0].id = 54u;
+        party15.pool[0].count = 2u;
+        CHECK(yt2_dialogue_camp_rest(&party15) == 2u);
+        CHECK(party15.pool[0].id == 0u); /* pool eaten first */
+        CHECK(party15.roster[1].pack[0].id == 60u);
+        /* Sick arm (status 0x8000): the heal copy skips HP/MP, so the
+           preserved current values stand (no percent heal, no drain
+           bits set here); other stats still restore from maximum. */
+        CHECK(party15.roster[0].current.combat.hit_points == 10u);
+        CHECK(party15.roster[0].current.combat.magic_points == 0u);
+        CHECK(party15.roster[0].current.attributes.strength == 20u);
+        CHECK((party15.roster[0].status & 0x8000u) == 0u);
+        CHECK(party15.roster[1].current.combat.hit_points == 100u);
+
+        /* Out-of-range ids are not food: no heal percent. */
+        party15.roster[1].pack[0].id = 0u;
+        party15.roster[1].pack[0].count = 0u;
+        party15.pool[0].id = 53u;
+        party15.pool[0].count = 1u;
+        party15.roster[0].current.combat.hit_points = 10u;
+        party15.roster[0].current.attributes.strength = 5u;
+        CHECK(yt2_dialogue_camp_rest(&party15) == 0u);
+        CHECK(party15.roster[0].current.combat.hit_points == 10u);
+        CHECK(party15.roster[0].current.attributes.strength == 20u);
+    }
+
     /* Transfer/password/stair-card tables (D46Dh/E01Dh/C34Bh). */
     {
         yt2_transfer transfer;

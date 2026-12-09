@@ -100,9 +100,14 @@ deliverable, next), host boundary = M9, **C# = M10** (the real forward effort).
   (camp/SAFE HAVEN, cursor resolution, bolt flight, keyring),
 >>>>>>> theirs
 ||||||| base
-  (keyring),
+  (camp/SAFE HAVEN, cursor resolution, bolt flight, keyring),
 =======
-  (flags3-visual families),
+  (general camp modal, cursor resolution, bolt flight, keyring),
+>>>>>>> theirs
+||||||| base
+  (general camp modal, bolt flight, keyring),
+=======
+  (bolt flight, keyring),
 >>>>>>> theirs
   the P sheet UI, 1-4/portrait inspect, and the remaining explore inputs (icon
   row, message link). Animation timing

@@ -4690,6 +4690,27 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     camp set (fixed by the next slice).
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 DAC palette fade for camp (fn_PaletteFade):
+  - Room fade_level (0..63, init 63) now drives yt2_room_palette:
+    every 6-bit component decrements by (63-level), clamped at
+    black — B1's mode 0/1 semantics through the presenter
+    palette. Camp fade-out/in step the level in 3s (21 presents
+    per direction vs B1's 63 DAC passes, pacing documented);
+    surfaces are never wiped.
+  - Unit tests: palette fade math pinned component-wise at
+    level 32 and all-zero at level 0; camp drive asserts the
+    level restores to 63 after resting.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 camp rest, campfire and DAC fade pacing
+  (fn_0E7B2/fn_187B0/fn_PaletteFade, rebuilt slice): SAFE HAVEN
+  and general camp rest with the ZZZ key, campfire paint staging,
+  and the exact 63-pass DAC fade.
+  - Gates: build OK; unit tests pass through the camp slice.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

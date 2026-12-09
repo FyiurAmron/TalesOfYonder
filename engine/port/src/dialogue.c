@@ -5,6 +5,7 @@
 
 #include "yt2/endian.h"
 #include "yt2/item_detail.h"
+#include "yt2/savefile.h"
 #include "yt2/spells.h"
 #include "yt2/text.h"
 
@@ -1722,6 +1723,394 @@ void yt2_dialogue_teleport_step(const yt2_cast_spell *record,
                     : bay == 2u ? record->w90
                                 : record->w92;
     }
+}
+
+void yt2_dialogue_camp_advance(yt2_party *party, unsigned int units)
+{
+    if (party == NULL) {
+        return;
+    }
+    party->scene = (uint16_t)(party->scene + units);
+    if (party->scene >= 0x59Fu) {
+        yt2_party_transport_reset(party);
+        party->scene = (uint16_t)(party->scene - 0x5A0u);
+        if (party->scene == 0u) {
+            party->scene = 1u;
+        }
+        party->day++;
+        if (party->day == 31u) {
+            party->day = 1u;
+            party->month++;
+            /* loc_0E8AE (camp wrap only, unlike fn_10073): the year
+               increments at month 13 but the month word is NOT reset. */
+            if (party->month == 13u) {
+                party->year++;
+            }
+        }
+    }
+}
+
+/* fn_179C4 consume shape for one cell: stackable rows (param-row
+   word1 &1) decrement and clear only at zero; other rows clear the
+   cell outright (all food ids are non-stackable).  Without an items
+   table (the plain camp_rest unit path) the decrement shape is kept. */
+static int dialogue_camp_stackable(const yt2_items *items, unsigned int id)
+{
+    const uint8_t *def;
+    const uint8_t *row;
+
+    if (items == NULL) {
+        return 1;
+    }
+    def = yt2_item_def(items, id);
+    if (def == NULL) {
+        return 1;
+    }
+    row = yt2_item_param_row(items, def);
+    return row != NULL && (yt2_read_u16(row + 2u) & 1u) != 0u;
+}
+
+/* Container-leg store walk (sub_0CF91 -> sub_0D016 -> sub_0D08E):
+   scan one store's 8 cells in order, skipping holes; the first
+   food-range cell hits, and a container cell descends (depth < 3)
+   before the next cell is considered.  chain[0..depth-1] already
+   holds the store indices outermost..innermost on entry; on a
+   hit the cell pointers address the innermost store cell. */
+static int dialogue_camp_store_scan(const yt2_items *items,
+                                    uint8_t *stores, size_t stores_size,
+                                    uint8_t *store,
+                                    unsigned int depth,
+                                    unsigned int *chain,
+                                    uint16_t **cell_id,
+                                    uint16_t **cell_count,
+                                    unsigned int *found_id,
+                                    unsigned int *found_depth)
+{
+    for (unsigned int i = 0u; i < YT2_CONTAINER_CELLS; i++) {
+        uint16_t cid = yt2_read_u16(store + 2u + i * 4u);
+        const uint8_t *def;
+
+        if (cid == 0u) {
+            continue;
+        }
+        if (cid >= 0x36u && cid <= 0x40u) {
+            *cell_id = (uint16_t *)(store + 2u + i * 4u);
+            *cell_count = (uint16_t *)(store + 4u + i * 4u);
+            *found_id = cid;
+            *found_depth = depth;
+            return 1;
+        }
+        if (depth >= 3u) {
+            continue;
+        }
+        def = yt2_item_def(items, cid);
+        if (def != NULL && (yt2_read_u16(def + 12u) & 0x2000u) != 0u) {
+            unsigned int child = yt2_read_u16(store + 4u + i * 4u);
+            size_t base = (size_t)child * YT2_SAVE_STORE_SIZE;
+
+            if (base + YT2_SAVE_STORE_SIZE > stores_size) {
+                continue;
+            }
+            chain[depth] = child;
+            if (dialogue_camp_store_scan(items, stores, stores_size,
+                                         stores + base, depth + 1u,
+                                         chain, cell_id, cell_count,
+                                         found_id, found_depth)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int dialogue_camp_bag_search(const yt2_items *items,
+                                    uint8_t *stores, size_t stores_size,
+                                    unsigned int store_index,
+                                    unsigned int *chain,
+                                    uint16_t **cell_id,
+                                    uint16_t **cell_count,
+                                    unsigned int *found_id,
+                                    unsigned int *found_depth)
+{
+    size_t base = (size_t)store_index * YT2_SAVE_STORE_SIZE;
+
+    if (stores == NULL || base + YT2_SAVE_STORE_SIZE > stores_size) {
+        return 0;
+    }
+    chain[0] = store_index;
+    return dialogue_camp_store_scan(items, stores, stores_size,
+                                    stores + base, 1u, chain, cell_id,
+                                    cell_count, found_id, found_depth);
+}
+
+/* fn_179C4 store leg (sub_17C9D): a stackable row decrements the
+   cell and drops no weight while it survives; a clear subtracts
+   the def weight once from the owner's carried weight and from
+   every ancestor store's header word (5108/510E/510A chain). */
+static void dialogue_camp_consume_store(uint16_t *cell_id,
+                                        uint16_t *cell_count,
+                                        unsigned int id,
+                                        const yt2_items *items,
+                                        uint8_t *stores,
+                                        size_t stores_size,
+                                        const unsigned int *chain,
+                                        unsigned int chain_len,
+                                        yt2_character *member)
+{
+    const uint8_t *def = yt2_item_def(items, id);
+    uint16_t weight = def != NULL ? yt2_read_u16(def + 10u) : 0u;
+
+    if (dialogue_camp_stackable(items, id) && *cell_count > 1u) {
+        (*cell_count)--;
+        return;
+    }
+    *cell_id = 0u;
+    *cell_count = 0u;
+    if (member != NULL) {
+        member->carried_weight =
+            (uint16_t)(member->carried_weight - weight);
+    }
+    for (unsigned int i = 0u; i < chain_len; i++) {
+        size_t base = (size_t)chain[i] * YT2_SAVE_STORE_SIZE;
+
+        if (base + YT2_SAVE_STORE_SIZE <= stores_size) {
+            yt2_write_u16(stores + base,
+                          (uint16_t)(yt2_read_u16(stores + base) - weight));
+        }
+    }
+    /* fn_179C4 always makes all three sub_17C9D calls (5108, then
+       510E, then 510A); slots past the found depth still hold the
+       zero-initialized store index 0, so a depth-1 clear subtracts
+       the weight from store 0's header twice more (depth 2: once)
+       on top of the ancestry chain above. */
+    for (unsigned int i = chain_len; i < 3u; i++) {
+        if (YT2_SAVE_STORE_SIZE <= stores_size) {
+            yt2_write_u16(stores,
+                          (uint16_t)(yt2_read_u16(stores) - weight));
+        }
+    }
+}
+
+static int dialogue_camp_is_container(const yt2_items *items,
+                                      unsigned int id)
+{
+    const uint8_t *def = yt2_item_def(items, id);
+
+    return def != NULL && (yt2_read_u16(def + 12u) & 0x2000u) != 0u;
+}
+
+/* One food unit (fn_0CE82 + fn_179C4): pool first, then assigned
+   packs; ids 0x36..0x40 inclusive.  fn_179C4 pool/pack consume:
+   param-row word1 bit0 set decrements the stack, otherwise the
+   whole cell is consumed (pack leg also drops its weight).  All
+   shipped foods have bit0 clear, so one stack feeds once. */
+static void dialogue_camp_consume(yt2_item *slot, const yt2_items *items,
+                                  yt2_character *member)
+{
+    unsigned int id = slot->id;
+    const uint8_t *def = items != NULL ? yt2_item_def(items, id) : NULL;
+    const uint8_t *row = def != NULL ? yt2_item_param_row(items, def)
+                                     : NULL;
+
+    if ((row == NULL || (yt2_read_u16(row + 2u) & 1u) != 0u) &&
+        slot->count > 1u) {
+        slot->count--;
+        return;
+    }
+    slot->id = 0u;
+    slot->count = 0u;
+    if (member != NULL && def != NULL) {
+        member->carried_weight =
+            (uint16_t)(member->carried_weight - yt2_read_u16(def + 10u));
+    }
+}
+
+static int dialogue_camp_eat_one_ex(yt2_party *party,
+                                    const yt2_items *items,
+                                    uint8_t *stores, size_t stores_size)
+{
+    for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+        yt2_item *slot = &party->pool[i];
+
+        if (slot->id >= 0x36u && slot->id <= 0x40u) {
+            dialogue_camp_consume(slot, items, NULL);
+            return 1;
+        }
+    }
+    /* fn_0CE82 member walk (sub_0CF31): assigned members in order
+       (the walk stops at the first empty assigned slot); pack
+       cells with container descent interleaved per cell, then the
+       equipment[1] bag only (member+13Eh). */
+    for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
+        unsigned int roster = party->assigned[m];
+        yt2_character *member;
+        yt2_item *equip;
+
+        if (roster == 0u) {
+            break;
+        }
+        if (roster > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[roster - 1u];
+        for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
+            yt2_item *slot = &member->pack[i];
+            unsigned int chain[3];
+            uint16_t *cell_id = NULL;
+            uint16_t *cell_count = NULL;
+            unsigned int found_id = 0u;
+            unsigned int found_depth = 0u;
+
+            if (slot->id == 0u) {
+                continue;
+            }
+            if (slot->id >= 0x36u && slot->id <= 0x40u) {
+                dialogue_camp_consume(slot, items, member);
+                return 1;
+            }
+            if (items == NULL || stores == NULL ||
+                !dialogue_camp_is_container(items, slot->id)) {
+                continue;
+            }
+            if (!dialogue_camp_bag_search(items, stores, stores_size,
+                                          slot->count, chain, &cell_id,
+                                          &cell_count, &found_id,
+                                          &found_depth)) {
+                continue;
+            }
+            dialogue_camp_consume_store(cell_id, cell_count, found_id,
+                                        items, stores, stores_size,
+                                        chain, found_depth, member);
+            return 1;
+        }
+        equip = &member->equipment[1];
+        if (items != NULL && stores != NULL && equip->id != 0u &&
+            dialogue_camp_is_container(items, equip->id)) {
+            unsigned int chain[3];
+            uint16_t *cell_id = NULL;
+            uint16_t *cell_count = NULL;
+            unsigned int found_id = 0u;
+            unsigned int found_depth = 0u;
+
+            if (dialogue_camp_bag_search(items, stores, stores_size,
+                                         equip->count, chain, &cell_id,
+                                         &cell_count, &found_id,
+                                         &found_depth)) {
+                dialogue_camp_consume_store(cell_id, cell_count,
+                                            found_id, items, stores,
+                                            stores_size, chain,
+                                            found_depth, member);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+unsigned int yt2_dialogue_camp_rest_ex(yt2_party *party,
+                                       const yt2_items *items,
+                                       uint8_t *stores, size_t stores_size)
+{
+    unsigned int fit = 0u;
+    unsigned int eaten = 0u;
+    unsigned int percent;
+
+    if (party == NULL) {
+        return 0u;
+    }
+    for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
+        unsigned int roster = party->assigned[m];
+
+        if (roster == 0u || roster > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        if ((party->roster[roster - 1u].status & 0x1C40u) == 0u) {
+            fit++;
+        }
+    }
+    for (unsigned int i = 0u; i < fit; i++) {
+        if (!dialogue_camp_eat_one_ex(party, items, stores, stores_size)) {
+            break;
+        }
+        eaten++;
+    }
+    percent = fit != 0u ? (100u / fit) * eaten : 0u;
+    for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
+        unsigned int roster = party->assigned[m];
+        yt2_character *member;
+        uint16_t hp;
+        uint16_t mp;
+        uint32_t value;
+
+        if (roster == 0u || roster > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[roster - 1u];
+        if ((member->status & 0x1C40u) != 0u) {
+            continue;
+        }
+        hp = member->current.combat.hit_points;
+        mp = member->current.combat.magic_points;
+        member->current = member->maximum;
+        if ((member->status & 0xE380u) != 0u) {
+            /* Sick arm (loc_0EB1x): clear 8000/0200, drain HP by
+               0x24 if bit 2000h (zeroing sets 40h and skips the
+               MP drain), then MP by 0x30 if bit 80h. No percent
+               heal in this arm.  The sub_0EAAB copy skips the HP/MP
+               words, so the drains run off the preserved current
+               values, not the maximums copied above. */
+            member->status &= (uint16_t)~(0x8000u | 0x0200u);
+            member->current.combat.hit_points = hp;
+            member->current.combat.magic_points = mp;
+            if ((member->status & 0x2000u) != 0u) {
+                int32_t left =
+                    (int32_t)member->current.combat.hit_points - 0x24;
+
+                if (left <= 0) {
+                    member->status |= 0x40u;
+                    member->current.combat.hit_points = 0u;
+                    continue;
+                }
+                member->current.combat.hit_points = (uint16_t)left;
+            }
+            if ((member->status & 0x80u) != 0u) {
+                int32_t left =
+                    (int32_t)member->current.combat.magic_points - 0x30;
+
+                member->current.combat.magic_points =
+                    (uint16_t)(left < 0 ? 0 : left);
+            }
+            continue;
+        }
+        value = ((uint32_t)member->maximum.combat.hit_points * percent +
+                 50u) /
+                    100u +
+                hp;
+        if (value > member->maximum.combat.hit_points) {
+            value = member->maximum.combat.hit_points;
+        }
+        member->current.combat.hit_points = (uint16_t)value;
+        if (member->maximum.combat.magic_points == 0u) {
+            /* loc_0EB53: a zero maximum skips the MP write entirely,
+               leaving the preserved current MP in place. */
+            member->current.combat.magic_points = mp;
+            continue;
+        }
+        value = ((uint32_t)member->maximum.combat.magic_points * percent +
+                 50u) /
+                    100u +
+                mp;
+        if (value > member->maximum.combat.magic_points) {
+            value = member->maximum.combat.magic_points;
+        }
+        member->current.combat.magic_points = (uint16_t)value;
+    }
+    return eaten;
+}
+
+unsigned int yt2_dialogue_camp_rest(yt2_party *party)
+{
+    return yt2_dialogue_camp_rest_ex(party, NULL, NULL, 0u);
 }
 
 int yt2_dialogue_quick_usable(const uint8_t *def, const uint8_t *row)

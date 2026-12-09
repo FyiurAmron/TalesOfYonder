@@ -193,7 +193,7 @@ typedef struct yt2_room {
     uint8_t shade_src[6];
     /* Render-mode and engine flags (v_946F lives in the party). */
     uint16_t shade_scene; /* v_94F1: time-of-day shade selector */
-    uint16_t r9469;
+    int fade_level;       /* DAC fade brightness 0..63 (63 = full) */
     uint16_t f505e;
     uint16_t f5060;
     uint16_t f5062;
@@ -357,6 +357,11 @@ int yt2_room_door_record(const yt2_room *room, unsigned int x,
                          unsigned int y, uint16_t words[13],
                          int *locked_path, int *open_bit);
 int yt2_room_door_unlock(yt2_room *room, unsigned int x, unsigned int y);
+
+/* Camp eligibility (sub_0EB80 + fn_0A111): nonzero when the party
+   may rest here (no toll-transfer bit, view column 46 object not
+   in the blocked set, current cell not a step-action cell). */
+int yt2_room_camp_allowed(const yt2_room *room);
 
 /* One game tick: countdowns, gates, rotation/sky/scene events. */
 int yt2_room_tick(yt2_room *room);

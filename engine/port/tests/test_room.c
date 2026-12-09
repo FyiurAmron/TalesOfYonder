@@ -278,6 +278,106 @@ static void test_room_gate(void)
     CHECK(yt2_room_render(&room, &surface) == YT2_STATUS_OK);
     CHECK(yt2_room_palette(&room, &palette) == YT2_STATUS_OK);
     CHECK(checksum(palette.rgb, YT2_PALETTE_SIZE) == ROOM_PALETTE_FNV);
+    /* fn_17D5A reads the scene word (shade_scene mirror, synced by
+       the clock tick): row for 0x1A6 at index 9. */
+    CHECK(room.shades[0] == -6 && room.shades[6] == 0);
+    /* Scene 0x1B2 selects the next row on the next gather. */
+    room.shade_scene = 0x1B2u;
+    CHECK(yt2_room_render(&room, &surface) == YT2_STATUS_OK);
+    CHECK(room.shades[0] == -5 && room.shades[5] == 0);
+    /* Brightening variant 4 (9469&2000h, col +3) also applies to
+       scene-selected shades, negatives only, clamped at 0. */
+    save.party.transfer_flags = 0x2000u;
+    CHECK(yt2_room_render(&room, &surface) == YT2_STATUS_OK);
+    CHECK(room.shades[0] == -2 && room.shades[4] == 0);
+    save.party.transfer_flags = 0u;
+    room.shade_scene = 0x1A6u;
+    CHECK(yt2_room_render(&room, &surface) == YT2_STATUS_OK);
+    /* Minimap shade table (fn_17D5A): base shades[2] with fixed
+       override indices; clamped icon blit (fn_19E12 modes 3/2). */
+    {
+        static const int16_t want_shades[7] = {-10, -9, -8, -7, -6, -5, -4};
+        int16_t saved_shades[7];
+        const uint8_t *icon;
+
+        memcpy(saved_shades, room.shades, sizeof(saved_shades));
+        for (unsigned int i = 0u; i < 7u; i++) {
+            room.shades[i] = want_shades[i];
+        }
+        CHECK(yt2_room_minimap_shade(&room, 0u) == -8);
+        CHECK(yt2_room_minimap_shade(&room, 4u) == -7);
+        CHECK(yt2_room_minimap_shade(&room, 13u) == -6);
+        CHECK(yt2_room_minimap_shade(&room, 22u) == -5);
+        CHECK(yt2_room_minimap_shade(&room, 31u) == -4);
+        CHECK(yt2_room_minimap_shade(&room, 62u) == -8);
+        icon = yt2_picture_data(&pictures, YT2_MAPVIEW_PICTURE_GROUP,
+                                YT2_MAPVIEW_VOID_ICON);
+        CHECK(icon != NULL);
+        if (icon != NULL) {
+            /* sub_1ABED clamp at -8, hand-computed from icon[0]
+               (computed before the blit so the check is live). */
+            uint8_t src_px = icon[0];
+            unsigned int want = 0xEEu;
+
+            if (src_px != 0xFFu) {
+                if (src_px >= 0xD0u) {
+                    want = src_px;
+                } else {
+                    unsigned int lo = src_px & 0xF0u;
+                    unsigned int hi = lo | 0x0Fu;
+                    unsigned int t =
+                        (unsigned int)(uint8_t)(src_px - 8u);
+
+                    want = t < lo ? lo : t <= hi ? t
+                           : (src_px & 0x80u) != 0u ? hi
+                           : (t & 0x80u) == 0u ? hi : lo;
+                }
+            }
+            {
+                yt2_surface scratch;
+
+                CHECK(yt2_surface_init(&scratch, 16u, 16u) ==
+                      YT2_STATUS_OK);
+                memset(scratch.pixels, 0xEEu,
+                       (size_t)scratch.height * scratch.stride);
+                yt2_room_blit_icon_clamped(&scratch, icon, 8u, 8u, 0, 0,
+                                           -8, 1);
+                CHECK(scratch.pixels[0] == (uint8_t)want);
+                yt2_surface_free(&scratch);
+            }
+        }
+        memcpy(room.shades, saved_shades, sizeof(saved_shades));
+    }
+    /* DAC fade: level 32 decrements every 6-bit component by 31. */
+    {
+        yt2_palette faded;
+        unsigned int cut = 31u;
+        int ok = 1;
+
+        room.fade_level = 32;
+        CHECK(yt2_room_palette(&room, &faded) == YT2_STATUS_OK);
+        for (unsigned int i = 0u; i < YT2_PALETTE_SIZE; i++) {
+            unsigned int v6 = palette.rgb[i] >> 2;
+            unsigned int fv = v6 > cut ? v6 - cut : 0u;
+            uint8_t want = (uint8_t)((fv << 2) | (fv >> 4));
+
+            if (faded.rgb[i] != want) {
+                ok = 0;
+                break;
+            }
+        }
+        CHECK(ok);
+        room.fade_level = 0;
+        CHECK(yt2_room_palette(&room, &faded) == YT2_STATUS_OK);
+        for (unsigned int i = 0u; i < YT2_PALETTE_SIZE; i++) {
+            if (faded.rgb[i] != 0u) {
+                ok = 0;
+                break;
+            }
+        }
+        CHECK(ok);
+        room.fade_level = 63;
+    }
 
     /* Cursor-free by design: mask B1's pointer before hashing pixels. */
     for (y = 0u; y < ROOM_CURSOR_H; y++) {

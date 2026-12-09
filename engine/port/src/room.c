@@ -3900,6 +3900,18 @@ int yt2_room_palette(const yt2_room *room, yt2_palette *palette)
     for (i = 0u; i < 96u; i++) {
         palette->rgb[0xE0u * 3u + i] = sky[i];
     }
+    /* DAC fade (fn_PaletteFade): decrement every 6-bit component
+       by (63-level) steps, clamped at black, re-expanded. */
+    if (room->fade_level >= 0 && room->fade_level < 63) {
+        unsigned int cut = (unsigned int)(63 - room->fade_level);
+
+        for (i = 0u; i < sizeof(palette->rgb); i++) {
+            unsigned int v6 = palette->rgb[i] >> 2;
+            unsigned int faded = v6 > cut ? v6 - cut : 0u;
+
+            palette->rgb[i] = (uint8_t)((faded << 2) | (faded >> 4));
+        }
+    }
     return YT2_STATUS_OK;
 }
 
@@ -3922,6 +3934,8 @@ int yt2_room_init(yt2_room *room, const yt2_world *world,
     for (i = 0u; i < 6u; i++) {
         room->terrain60[i] = 0u;
     }
+    room->fade_level = 63;
+    room->gathered = 0;
     /* v_946F comes from the party (boot 0x2000); vanilla never resets it. */
     /* v_5060 bit 10 is always set once the engine runs (B1 0x0400). */
     room->f5060 = 0x0400u;

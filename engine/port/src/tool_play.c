@@ -1800,7 +1800,7 @@ static void session_key(play_state *state, const yt2_input_event *event,
                  (state->room.f5064 & 0x1000u) != 0u);
             return;
         }
-        if ((ascii == 'S' || ascii == 'A' || ascii == 'P' ||
+        if ((ascii == 'S' || ascii == 'A' || ascii == 'P' || ascii == 'Z' ||
              (ascii >= '1' && ascii <= '4')) &&
             state->have_combat) {
             if (yt2_combat_key(&state->combat, ascii, explore_present,

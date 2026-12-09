@@ -1583,6 +1583,34 @@ int test_combat(void)
         CHECK((party->transfer_flags & 0x2000u) == 0u);
         test_formal_free(&fix);
     }
+    /* Bagged food camp eat (fn_0CE82 container leg): BREAD in a
+       member bag's store is eaten at camp rest. */
+    {
+        test_formal fix;
+        yt2_party *party;
+        uint8_t *store;
+        unsigned int eaten;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        party = fix.room.party;
+        party->roster[0].pack[0].id = 6u;
+        party->roster[0].pack[0].count = 2u;
+        party->roster[0].status = 0u;
+        store = fix.save.bytes + YT2_SAVE_STORE_OFFSET +
+                2u * YT2_SAVE_STORE_SIZE;
+        store[2] = 0x37u; /* BREAD id 55 = 0x37, count 1 */
+        store[3] = 0u;
+        store[4] = 1u;
+        store[5] = 0u;
+        eaten = yt2_dialogue_camp_rest_ex(
+            party, &fix.items, fix.combat.paperdoll.store_base,
+            fix.combat.paperdoll.store_size);
+        CHECK(eaten >= 1u);
+        CHECK(store[2] == 0u && store[3] == 0u);
+        test_formal_free(&fix);
+    }
     /* Container stage (B1 loc_16996): right-press on a pack
        bag stages it (contents load from its file store); the
        bag stays in its cell, hidden by the grid redirect. */
@@ -2569,6 +2597,41 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* SAFE HAVEN (id 32): clock +0x1E0 with rollover, pool food
+       eaten, party healed in explore. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->scene = 0x500u;
+        party->day = 28u;
+        party->month = 3u;
+        party->year = 2u;
+        party->pool[0].id = 54u;
+        party->pool[0].count = 4u;
+        party->roster[6].current.combat.magic_points = 100u;
+        party->ore[0] = 0x10u;
+        party->nuore[0] = 0x10u;
+        fix.combat.cast_open = 1;
+        fix.combat.cast_caster = 3u;
+        fix.combat.cast_count = 1u;
+        fix.combat.cast_selected = 0u;
+        fix.combat.cast_list[0].id = 32u; /* SAFE HAVEN */
+        fix.combat.cast_list[0].color = 0x0Fu;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(party->scene == 0x0140u && party->day == 29u &&
+              party->month == 3u && party->year == 2u);
+        CHECK(party->pool[0].count < 4u);
+        test_formal_free(&fix);
+    }
+
     /* Cursor resolution (fn_0A444): CREATE FOOD arms item 55,
        click -> dialog-4 confirm -> YES places bread in the
        caster pack; NO keeps the cursor armed.  FORGE's item 586
@@ -2879,6 +2942,100 @@ int test_combat(void)
         }
         CHECK(lost == 10u);
         CHECK(frames > 0u);
+        test_formal_free(&fix);
+    }
+
+    /* General camp (fn_0E7B2): eligibility gates, a full ZZZ rest
+       (8 hourly turns -> +0x1E0 clock, food heal), and a monster
+       interrupt on the first hour. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        unsigned int fit = 0u;
+        unsigned int eaten = 0u;
+        uint16_t scene0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        party->transfer_flags |= 2u;
+        CHECK(!yt2_room_camp_allowed(&fix.room));
+        party->transfer_flags &= (uint16_t)~2u;
+        fix.room.view[46].object = 0x45u;
+        CHECK(!yt2_room_camp_allowed(&fix.room));
+        fix.room.view[46].object = 0u;
+        CHECK(yt2_room_camp_allowed(&fix.room));
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        for (unsigned int i = 0u; i < 4u; i++) {
+            unsigned int slot = party->assigned[i];
+
+            if (slot != 0u && slot <= YT2_ROSTER_SLOTS &&
+                (party->roster[slot - 1u].status & 0x1C40u) == 0u) {
+                fit++;
+            }
+        }
+        /* One pool stack of id 54 (non-stackable): a single eat clears
+           the cell outright (fn_179C4), so at most one food unit. */
+        eaten = fit > 0u ? 1u : 0u;
+        party->pool[0].id = 54u;
+        party->pool[0].count = 4u;
+        party->roster[0].current.combat.hit_points = 1u;
+        party->roster[0].maximum.combat.hit_points = 100u;
+        scene0 = party->scene;
+        CHECK(yt2_combat_key(&fix.combat, 'R', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(party->scene == (uint16_t)(scene0 + 0x1E0u) ||
+              party->scene == (uint16_t)(scene0 + 0x1E0u - 0x5A0u));
+        /* Campfire paint + fade presents ride along; level restored. */
+        CHECK(frames > 8u);
+        CHECK(fix.room.fade_level == 63);
+        if (eaten == 1u) {
+            unsigned int percent = 100u / fit;
+            unsigned int hp = (100u * percent + 50u) / 100u + 1u;
+
+            if (hp > 100u) {
+                hp = 100u;
+            }
+            CHECK(party->roster[0].current.combat.hit_points == hp);
+            CHECK(party->pool[0].id == 0u);
+            CHECK(party->pool[0].count == 0u);
+        } else {
+            CHECK(party->pool[0].count == 4u);
+        }
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_room_object *obj;
+        uint16_t scene0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 10u;
+        obj->x = party->x;
+        obj->y = (uint16_t)(party->y + 2u);
+        obj->flags = 1u;
+        obj->hp = 100u;
+        obj->hp_max = 100u;
+        obj->cull = 0x001Au;
+        scene0 = party->scene;
+        CHECK(yt2_combat_key(&fix.combat, 'R', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK((fix.room.f5064 & 0x1000u) != 0u);
+        /* One full hour passes; the second turn engages. */
+        CHECK(party->scene == (uint16_t)(scene0 + 0x3Cu));
         test_formal_free(&fix);
     }
 
