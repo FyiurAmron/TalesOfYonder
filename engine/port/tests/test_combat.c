@@ -14,6 +14,7 @@
 #include "yt2/savefile.h"
 #include "yt2/status.h"
 #include "yt2/surface.h"
+#include "yt2/text.h"
 #include "yt2/world.h"
 
 static int test_present_count(void *context)
@@ -1548,6 +1549,40 @@ int test_combat(void)
         }
         test_formal_free(&fix);
     }
+    /* Toll equip/consume (fn_10B7E/fn_10AEE): the pack slot's id
+       lights in place (8->9) with counter+bit; consuming rewrites
+       it back to 8 instead of deleting the unit. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->pool[0].id = 8u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 8u;
+        fix.combat.quick_access[0].count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 9u);
+        CHECK(party->pool[0].count == 1u);
+        CHECK(party->equip_counts[0] == 1u);
+        CHECK((party->transfer_flags & 0x2000u) != 0u);
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 8u);
+        CHECK(party->pool[0].count == 1u);
+        CHECK(party->equip_counts[0] == 0u);
+        CHECK((party->transfer_flags & 0x2000u) == 0u);
+        test_formal_free(&fix);
+    }
     /* Container stage (B1 loc_16996): right-press on a pack
        bag stages it (contents load from its file store); the
        bag stays in its cell, hidden by the grid redirect. */
@@ -2071,6 +2106,51 @@ int test_combat(void)
         CHECK(yt2_combat_sfx_count(&fix.combat) == sfx);
         test_formal_free(&fix);
     }
+    /* Socketing a key into item 47 accrues its bit (fn_1C09C,
+       SFX 4, key consumed); plain pack placement does not. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->roster[0].pack[0].id = 47u;
+        party->roster[0].pack[0].count = 1u;
+        party->roster[0].pack[1].id = 0x29u;
+        party->roster[0].pack[1].count = 1u;
+        party->roster[0].current.combat.carry_capacity = 9999u;
+        CHECK(party->keyring_bits == 0u);
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        /* Pickup the key, drop it on an empty cell: placed, no bit. */
+        CHECK(yt2_combat_click(&fix.combat, 28, 10, 0,
+                               test_present_count,
+                               &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 0x29u);
+        CHECK(yt2_combat_click(&fix.combat, 46, 10, 0,
+                               test_present_count,
+                               &frames) == YT2_STATUS_OK);
+        CHECK(party->roster[0].pack[2].id == 0x29u);
+        CHECK(party->keyring_bits == 0u);
+        /* Pickup again, drop onto 47: bit accrues, key consumed. */
+        CHECK(yt2_combat_click(&fix.combat, 46, 10, 0,
+                               test_present_count,
+                               &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 0x29u);
+        CHECK(yt2_combat_click(&fix.combat, 10, 10, 0,
+                               test_present_count,
+                               &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 0u);
+        CHECK(party->roster[0].pack[0].id == 47u);
+        CHECK(party->keyring_bits != 0u);
+        CHECK(yt2_combat_sfx_at(&fix.combat,
+                                yt2_combat_sfx_count(&fix.combat) - 1u) == 4u);
+        test_formal_free(&fix);
+    }
 
     /* fn_1C738 monster solver families (loc_1CEB9 default, loc_1CF06
        all-monsters) driven through the cast menu with a hand-built
@@ -2461,6 +2541,34 @@ int test_combat(void)
               0u);
         test_formal_free(&fix);
     }
+    {
+        /* Lockpick (item 0x20) via the item-use picker at (40,120):
+           DIANA thievery 100 vs difficulty 0 always succeeds. */
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->x = 40u;
+        party->y = 120u;
+        party->facing = 0x8000u;
+        party->roster[6].current.skills.thievery = 100u;
+        party->roster[6].level = 10u;
+        fix.combat.dialogue_picker_open = 1;
+        fix.combat.dialogue_picker_itemuse = 1;
+        fix.combat.dialogue_picker_item = 0x20u;
+        fix.combat.dialogue_picker_pack_member = 3u;
+        CHECK(yt2_combat_fkey(&fix.combat, 3u, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET] & 0x80u) != 0u);
+        CHECK(!fix.combat.dialogue_picker_open);
+        test_formal_free(&fix);
+    }
+
     /* Cursor resolution (fn_0A444): CREATE FOOD arms item 55,
        click -> dialog-4 confirm -> YES places bread in the
        caster pack; NO keeps the cursor armed.  FORGE's item 586
@@ -2529,6 +2637,191 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Slot-targeted placement: pack cell via the pack verb,
+       chest loot cell via the staging store. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        memset(party->roster[0].pack, 0, sizeof(party->roster[0].pack));
+        fix.combat.pack_open = 0x7800u;
+        fix.combat.cast_cursor_armed = 1;
+        fix.combat.cast_cursor_value = 55u;
+        fix.combat.cast_cursor_word = 0u;
+        fix.combat.cast_last_caster = 7u;
+        CHECK(yt2_combat_click(&fix.combat, 10, 10, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.cast_cursor_confirm);
+        CHECK(fix.combat.cast_cursor_target_kind == 1);
+        CHECK(yt2_combat_click(&fix.combat, 270, 122, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.cast_cursor_armed);
+        CHECK(party->roster[0].pack[0].id == 55u &&
+              party->roster[0].pack[0].count == 1u);
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        fix.combat.chest_open = 1;
+        fix.combat.chest_staging[1].id = 0u;
+        fix.combat.chest_staging[1].count = 0u;
+        fix.combat.cast_cursor_armed = 1;
+        fix.combat.cast_cursor_value = 55u;
+        fix.combat.cast_cursor_word = 0u;
+        fix.combat.cast_last_caster = 7u;
+        CHECK(yt2_combat_click(&fix.combat, 267, 168, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.cast_cursor_confirm);
+        CHECK(fix.combat.cast_cursor_target_kind == 2);
+        CHECK(yt2_combat_click(&fix.combat, 270, 122, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.cast_cursor_armed);
+        CHECK(fix.combat.chest_staging[1].id == 55u &&
+              fix.combat.chest_staging[1].count == 1u);
+        test_formal_free(&fix);
+    }
+
+    /* Shop stock (fn_070EA -> sub_07B45/sub_07BC1): with f5060&20h
+       the take is priced (fn_0CD82) against gold and the drop-back
+       sells instead of restoring. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        fix.combat.chest_open = 1;
+        fix.combat.chest_staging[0].id = 412u;
+        fix.combat.chest_staging[0].count = 1u;
+        fix.combat.chest_record[4] = 0x9Cu; /* 412 = 0x019C, LE */
+        fix.combat.chest_record[5] = 0x01u;
+        fix.room.f5060 |= 0x20u;
+        party->gold[0] = 0u;
+        party->gold[1] = 0u;
+        party->gold[2] = 0u;
+        party->gold[3] = 0u;
+        /* No gold: silently refused, item stays in its slot. */
+        CHECK(yt2_combat_click(&fix.combat, 249, 168, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 0u);
+        CHECK(fix.combat.chest_staging[0].id == 412u);
+        /* 9999 gold: priced take deducts and picks up. */
+        party->gold[2] = 0x99u;
+        party->gold[3] = 0x99u;
+        CHECK(yt2_combat_click(&fix.combat, 249, 168, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 412u);
+        /* A priced take never clears the stock slot (sub_07B45
+           tail): the shop record is inexhaustible. */
+        CHECK(fix.combat.chest_staging[0].id == 412u);
+        CHECK(!(party->gold[2] == 0x99u && party->gold[3] == 0x99u));
+        {
+            /* fn_11D04 receipt layout for the dagger (412):
+               WEIGHT:/1.1, DAMAGE:/3, VALUE: at y120..144. */
+            static const struct {
+                const char *text;
+                unsigned int y;
+                uint8_t color;
+            } expect_lines[5] = {
+                {"WEIGHT:", 120u, 0x8Au}, {"1.1", 126u, 0x0Fu},
+                {"DAMAGE:", 132u, 0x8Au}, {"3", 138u, 0x0Fu},
+                {"VALUE:", 144u, 0x8Au},
+            };
+
+            for (unsigned int li = 0u; li < 5u; li++) {
+                yt2_surface want;
+                unsigned int diff = 0u;
+
+                CHECK(yt2_surface_init(&want, 320u, 200u) ==
+                      YT2_STATUS_OK);
+                memset(want.pixels, 0, (size_t)want.height * want.stride);
+                yt2_text_draw(&want, 240, (int)expect_lines[li].y,
+                              expect_lines[li].text,
+                              expect_lines[li].color);
+                for (unsigned int r = 0u; r < 6u; r++) {
+                    for (unsigned int c = 0u; c < 60u; c++) {
+                        uint8_t got = fix.combat.surface->pixels
+                            [(expect_lines[li].y + r) *
+                                 fix.combat.surface->stride +
+                             240u + c];
+                        uint8_t exp = want.pixels
+                            [(expect_lines[li].y + r) * want.stride +
+                             240u + c];
+
+                        if ((got == expect_lines[li].color) !=
+                            (exp == expect_lines[li].color)) {
+                            diff++;
+                        }
+                    }
+                }
+                CHECK(diff == 0u);
+                yt2_surface_free(&want);
+            }
+        }
+        /* Sell-back: gold returns; the stock slot was never
+           cleared by the take, so it still holds the dagger. */
+        CHECK(yt2_combat_click(&fix.combat, 249, 168, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 0u);
+        CHECK(fix.combat.chest_staging[0].id == 412u);
+        CHECK(party->gold[2] == 0x99u && party->gold[3] == 0x99u);
+        test_formal_free(&fix);
+    }
+
+    /* Chest bit-8 quick dismiss (loc_07627): quiet close, no
+       SFX 6, quick item and staging untouched. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        unsigned int sfx0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->pool[0].id = 8u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 8u;
+        fix.combat.quick_access[0].count = 1u;
+        fix.combat.chest_open = 1;
+        fix.combat.chest_messages = 1u;
+        sfx0 = yt2_combat_sfx_count(&fix.combat);
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.chest_open == 0);
+        CHECK(yt2_combat_sfx_count(&fix.combat) == sfx0);
+        CHECK(party->pool[0].id == 8u);
+        CHECK(fix.combat.quick_access[0].id == 8u);
+        CHECK(fix.combat.chest_messages == 0u);
+        test_formal_free(&fix);
+    }
     /* Volley shade staging (sub_12C93): group bit 2 shades the
        missile pic through obj+0x78 bytes; damage still lands. */
     {
@@ -2710,6 +3003,102 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Door bump (loc_01236): pending flag paints the fn_0784D
+       lock info for the facing door; no door ahead stays silent
+       but still consumes the flag. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        unsigned int lines;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->x = 167u;
+        party->y = 35u;
+        party->facing = YT2_ROOM_FACING_NORTH;
+        fix.room.bump_door_pending = 1u;
+        CHECK(yt2_combat_door_bump(&fix.combat, test_present_count,
+                                   &frames) == YT2_STATUS_OK);
+        CHECK(fix.room.bump_door_pending == 0u);
+        CHECK(fix.combat.chest_side_panel_lines > 0u);
+        CHECK((fix.room.f505e & 0x100u) != 0u);
+        party->facing = YT2_ROOM_FACING_SOUTH;
+        lines = fix.combat.chest_side_panel_lines;
+        fix.room.bump_door_pending = 1u;
+        CHECK(yt2_combat_door_bump(&fix.combat, test_present_count,
+                                   &frames) == YT2_STATUS_OK);
+        CHECK(fix.room.bump_door_pending == 0u);
+        CHECK(fix.combat.chest_side_panel_lines == lines);
+        test_formal_free(&fix);
+    }
+
+    /* Keyring use via pack right-press (fn_19CD2): BRONZE DOOR KEY
+       (0x29, row0 0x4050) matches the locked door at (167,34)
+       (words0 0x4001, hi byte 0x40) through the row0&0x40 direct
+       branch; the door at (173,42) (words0 0x0041, hi byte 0)
+       only reports lock info. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->x = 167u;
+        party->y = 35u;
+        party->facing = 0x8000u;
+        party->keyring_bits = 0x0040u;
+        /* B1 pack right-press diverts row&0x10 (loc_08ABE); the
+           keyring fires via quick-access right-click (fn_1789B). */
+        party->pool[0].id = 0x29u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x29u;
+        fix.combat.quick_access[0].count = 1u;
+        party->explore_flags |= 0x1000u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET + 0x4Cu] & 0x20u) !=
+              0u);
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->x = 173u;
+        party->y = 43u;
+        party->facing = 0x8000u;
+        party->keyring_bits = 0u;
+        /* B1 pack right-press diverts row&0x10 (loc_08ABE); the
+           keyring fires via quick-access right-click (fn_1789B). */
+        party->pool[0].id = 0x29u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x29u;
+        fix.combat.quick_access[0].count = 1u;
+        party->explore_flags |= 0x1000u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        /* Door (173,42) bit_index 0x264: byte +0x4C mask 0x08. */
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET + 0x4Cu] & 0x08u) ==
+              0u);
+        test_formal_free(&fix);
+    }
+
     /* flags3 solver tail (loc_1D527): HOLY RAIN (f3&4, w84 80 ->
        -48), TREMOR (f3&2, w84 290 -> -174) and TURBULENT
        ATMOSPHERE (f3&1, w84 450 -> -270) all land on the engaged
@@ -2851,6 +3240,83 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Quick-access right-click use (fn_1789B): potion in quick
+       slot 4 opens the drink picker; confirm heals and spends
+       the pool unit. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->pool[0].id = 0x12u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x12u;
+        fix.combat.quick_access[0].count = 1u;
+        party->explore_flags |= 0x1000u;
+        party->roster[0].current.combat.hit_points = 10u;
+        party->roster[0].maximum.combat.hit_points = 100u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.dialogue_picker_open);
+        CHECK(fix.combat.dialogue_picker_itemuse);
+        CHECK(yt2_combat_fkey(&fix.combat, 1u, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(party->roster[0].current.combat.hit_points == 35u);
+        CHECK(party->pool[0].id == 0u);
+        CHECK(fix.combat.quick_access[0].id == 0u);
+        test_formal_free(&fix);
+    }
+
+    /* Formal viewport click repaints (fn_135B2 tail); pack-modal
+       quick-grid right-click opens the same drink picker. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        CHECK(yt2_combat_click(&fix.combat, 100, 60, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(frames > 0u);
+        test_formal_free(&fix);
+    }
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->pool[0].id = 0x12u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x12u;
+        fix.combat.quick_access[0].count = 1u;
+        party->explore_flags |= 0x1000u;
+        party->roster[0].current.combat.hit_points = 10u;
+        party->roster[0].maximum.combat.hit_points = 100u;
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.dialogue_picker_open);
+        CHECK(yt2_combat_fkey(&fix.combat, 1u, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(party->roster[0].current.combat.hit_points == 35u);
+        test_formal_free(&fix);
+    }
+
     /* Shaded bolt staging (POISON ARROW shade 19 59 C9): flight
        still lands its solver damage exactly (w84 35 -> -21). */
     {
@@ -2965,6 +3431,184 @@ int test_combat(void)
         CHECK(strcmp(dialogue->pay_error_text,
                      "YOU DON'T HAVE ENOUGH GOLD.") == 0);
         CHECK(party->gold[2] == 0x01u && party->gold[3] == 0x00u);
+        test_formal_free(&fix);
+    }
+    /* Pack sell preview + journal undo (loc_08827/loc_08C97):
+       press shows the fn_11D04 VALUE receipt with gold unchanged;
+       SPACE sells (journal set, panel wiped); ESC restores. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_dialogue_keyword keyword;
+        unsigned int sell_current = 0u;
+        uint32_t price = 0u;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        fix.combat.dialogue.keyword_start = 0u;
+        fix.combat.dialogue.keyword_count = 4000u;
+        for (unsigned int idx = 1u; idx < 4000u; idx++) {
+            if (yt2_dialogue_keyword_at(fix.world.bytes, fix.world.size,
+                                        &fix.combat.dialogue, idx,
+                                        &keyword) == YT2_STATUS_OK &&
+                (keyword.type & 0x8000u) != 0u) {
+                sell_current = idx;
+                break;
+            }
+        }
+        CHECK(sell_current != 0u);
+        fix.combat.dialogue_pack_mode = 0x10u;
+        fix.room.f5060 |= 0x10u;
+        party->roster[0].pack[0].id = 412u;
+        party->roster[0].pack[0].count = 1u;
+        party->gold[0] = 0u;
+        party->gold[1] = 0u;
+        party->gold[2] = 0u;
+        party->gold[3] = 0u;
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(yt2_combat_click(&fix.combat, 10, 10, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 412u);
+        /* Gold untouched by the preview. */
+        CHECK(party->gold[2] == 0u && party->gold[3] == 0u);
+        fix.combat.dialogue_open = 1;
+        fix.combat.dialogue.current = sell_current;
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 0u);
+        CHECK(fix.combat.sell_journal_valid);
+        {
+            yt2_character *opener = NULL;
+            const uint8_t *def = NULL;
+
+            if (party->active[0] != 0u &&
+                party->active[0] <= YT2_ROSTER_SLOTS) {
+                opener = &party->roster[party->active[0] - 1u];
+            }
+            def = yt2_item_def(&fix.items, 412u);
+            CHECK(def != NULL);
+            price = yt2_dialogue_sell_price(opener, def);
+        }
+        CHECK(price > 0u);
+        CHECK(fix.combat.sell_journal_price == price);
+        /* ESC undo: carried trio and gold restored. */
+        CHECK(yt2_combat_key(&fix.combat, 0x1Bu, test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 412u);
+        CHECK(fix.combat.chest_carried_count == 1u);
+        CHECK(!fix.combat.sell_journal_valid);
+        CHECK(party->gold[2] == 0u && party->gold[3] == 0u);
+        test_formal_free(&fix);
+    }
+    /* Pack repair wear-word swap (sub_09206): press preview stages
+       the COST from def(carried_count); SPACEBAR deducts it, swaps
+       carried id := count word, count := 0, and restages the
+       receipt for the repaired item. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        const uint8_t *base_def;
+        uint32_t base_price = 0u;
+        uint32_t cost;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        fix.combat.dialogue_pack_mode = 4u;
+        fix.combat.dialogue.price_multiplier = 100u;
+        fix.room.f5060 |= 0x04u;
+        party->roster[0].pack[0].id = 529u; /* BROKEN (repairable) */
+        party->roster[0].pack[0].count = 530u; /* pristine subtype (eligible) */
+        party->gold[2] = 0x99u;
+        party->gold[3] = 0x99u;
+        base_def = yt2_item_def(&fix.items, 530u);
+        CHECK(base_def != NULL);
+        for (unsigned int i = 0u; i < 4u; i++) {
+            base_price = base_price * 100u +
+                         (uint32_t)(base_def[4u + i] >> 4) * 10u +
+                         (uint32_t)(base_def[4u + i] & 15u);
+        }
+        cost = (base_price * 100u + 50u) / 100u;
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(yt2_combat_click(&fix.combat, 10, 10, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.chest_carried == 529u);
+        CHECK(fix.combat.chest_carried_count == 530u);
+        /* Preview only: gold untouched. */
+        CHECK(party->gold[2] == 0x99u && party->gold[3] == 0x99u);
+        CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        /* Swap landed and the restaged receipt painted. */
+        CHECK(fix.combat.chest_carried == 530u);
+        CHECK(fix.combat.chest_carried_count == 0u);
+        {
+            /* Restaged receipt: COST label + def(530) restage price. */
+            char amount[16];
+            struct {
+                const char *text;
+                unsigned int y;
+                uint8_t color;
+            } expect_lines[2];
+
+            snprintf(amount, sizeof(amount), "%u", (unsigned int)cost);
+            expect_lines[0].text = "COST:";
+            expect_lines[0].y = 144u;
+            expect_lines[0].color = 0x8Au;
+            expect_lines[1].text = amount;
+            expect_lines[1].y = 150u;
+            expect_lines[1].color = 0x0Fu;
+
+            for (unsigned int li = 0u; li < 2u; li++) {
+                yt2_surface want;
+                unsigned int diff = 0u;
+
+                CHECK(yt2_surface_init(&want, 320u, 200u) ==
+                      YT2_STATUS_OK);
+                memset(want.pixels, 0, (size_t)want.height * want.stride);
+                yt2_text_draw(&want, 240, (int)expect_lines[li].y,
+                              expect_lines[li].text,
+                              expect_lines[li].color);
+                for (unsigned int r = 0u; r < 6u; r++) {
+                    for (unsigned int c = 0u; c < 60u; c++) {
+                        uint8_t got = fix.combat.surface->pixels
+                            [(expect_lines[li].y + r) *
+                                 fix.combat.surface->stride +
+                             240u + c];
+                        uint8_t exp = want.pixels
+                            [(expect_lines[li].y + r) * want.stride +
+                             240u + c];
+
+                        if ((got == expect_lines[li].color) !=
+                            (exp == expect_lines[li].color)) {
+                            diff++;
+                        }
+                    }
+                }
+                CHECK(diff == 0u);
+                yt2_surface_free(&want);
+            }
+        }
+        {
+            uint32_t gold_now = 0u;
+
+            for (unsigned int i = 0u; i < 4u; i++) {
+                gold_now = gold_now * 100u +
+                           (uint32_t)(party->gold[i] >> 4) * 10u +
+                           (uint32_t)(party->gold[i] & 15u);
+            }
+            CHECK(gold_now == 9999u - cost);
+        }
         test_formal_free(&fix);
     }
     return test_failures == 0;

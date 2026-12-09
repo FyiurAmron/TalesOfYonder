@@ -85,8 +85,27 @@ deliverable, next), host boundary = M9, **C# = M10** (the real forward effort).
 =======
   Next is the live tier/bonus differential drives,
 >>>>>>> 00ea7f6 (feat(port): f3&8 rain continuation pic bands (loc_1D426))
+||||||| base
+  Next is those arms,
+  then transfer/stairs arms and fn_19B42 item-use modals,
+=======
+  Next is the remaining fn_1C738 spell families and the explore-idle
+  volley,
+>>>>>>> theirs
+||||||| base
+  Next is the deferred fn_1C738 legs
+  (door unlocks, camp/SAFE HAVEN, cursor resolution, bolt flight),
+=======
+  Next is the deferred fn_1C738 legs
+  (camp/SAFE HAVEN, cursor resolution, bolt flight, keyring),
+>>>>>>> theirs
+||||||| base
+  (keyring),
+=======
+  (flags3-visual families),
+>>>>>>> theirs
   the P sheet UI, 1-4/portrait inspect, and the remaining explore inputs (icon
-  row, message link, modal right-click, transfer/stairs arms). Animation timing
+  row, message link). Animation timing
   is in (DelayTicks pacing, idle re-render, side panel exclusion). Every slice
   stays gated differentially against B1 and the DOS oracle. B1 is frozen as the
   oracle.

@@ -1747,6 +1747,12 @@ static void session_key(play_state *state, const yt2_input_event *event,
                 printf("play: audio %u sfx %u\n", state->tick,
                        state->room.last_sfx);
             }
+            /* Door bump: the room flagged loc_01236; paint the
+               fn_0784D lock info through the combat layer. */
+            if (state->have_combat && state->room.bump_door_pending) {
+                (void)yt2_combat_door_bump(&state->combat, explore_present,
+                                           state);
+            }
             /* Steps wipe VRAM ink (mirrors the F/B/L/R key path
                and click steps). */
             if (state->have_combat) {
@@ -2454,6 +2460,13 @@ static int run_session(play_state *state, yt2_folder_out *out,
                                                   explore_present,
                                                   state);
             }
+        }
+        if (state->have_combat && state->combat.map_use_item != 0u) {
+            /* Pack map-item use (fn_19B42 maps): open the modal. */
+            unsigned int map = state->combat.map_use_item;
+
+            state->combat.map_use_item = 0u;
+            play_map_open(state, map);
         }
         if (state->have_combat && state->combat.exit_pending) {
             /* Stairs interlude done (fn_01488 tail): save + exit. */

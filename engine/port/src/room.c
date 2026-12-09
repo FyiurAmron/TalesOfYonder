@@ -3684,8 +3684,11 @@ int yt2_room_key(yt2_room *room, yt2_surface *surface, unsigned int scancode,
             room->f505e |= 0x1000u;
         }
         if ((dest->flags & YT2_ROOM_CELL_DOOR) != 0u) {
-            /* Door message (fn_0784D): a later slice prints it. */
+            /* Door bump (loc_01236): SFX 6 + flash here; the
+               fn_0784D lock info rides the pending flag to the
+               combat layer. */
             room->last_sfx = 6u;
+            room->bump_door_pending = 1u;
             room_flash_arrow(room, surface, arrow, restore, present,
                              context);
             return YT2_STATUS_OK;

@@ -1073,10 +1073,13 @@ int yt2_paperdoll_right(yt2_paperdoll_ctx *ctx, yt2_character *character,
     if (ctx->cursor != 0u) {
         return YT2_PAPERDOLL_MISS;
     }
-    if (id <= 8u && (doll_def_flag(def) & 0x1000u) != 0u) {
-        /* Staged usable with def&1000h buzzes (loc_16AF9). The
-           nested-store context flush (loc_16B70) rides the
-           container-search slice. */
+    if (id <= 8u && (character->flags & 0x80u) == 0u &&
+        (doll_def_flag(def) & 0x1000u) != 0u) {
+        /* Staged usable with def&1000h buzzes (loc_16AF9), unless
+           the member flags word carries bit 80h (loc_16ACD jumps
+           straight to the examine accept). The nested-store
+           context flush (loc_16B70) rides the container-search
+           slice. */
         doll_sfx(ctx, 3u);
         return YT2_PAPERDOLL_MISS;
     }

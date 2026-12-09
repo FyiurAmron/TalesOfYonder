@@ -294,9 +294,13 @@ int yt2_party_parse(const uint8_t *block, size_t size, yt2_party *party)
     party->scene = yt2_read_u16(block + PARTY_HEADER_SCENE);
     party->explore_flags = yt2_read_u16(block + PARTY_HEADER_EXPLORE_FLAGS);
     party->transfer_flags = yt2_read_u16(block + PARTY_HEADER_TRANSFER_FLAGS);
-    for (unsigned int i = 0u; i < 3u; i++) {
-        party->equip_counts[i] =
-            yt2_read_u16(block + 0x26u + i * 4u);
+    {
+        static const unsigned int equip_offsets[3] = {0x26u, 0x2Au, 0x2Cu};
+
+        for (unsigned int i = 0u; i < 3u; i++) {
+            party->equip_counts[i] =
+                yt2_read_u16(block + equip_offsets[i]);
+        }
     }
     party->keyring_bits = yt2_read_u16(block + 0x22u);
     memcpy(party->gold, block + 0xB4u, 4u);
@@ -504,8 +508,12 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
     yt2_write_u16(block + PARTY_HEADER_SCENE, party->scene);
     yt2_write_u16(block + PARTY_HEADER_EXPLORE_FLAGS, party->explore_flags);
     yt2_write_u16(block + PARTY_HEADER_TRANSFER_FLAGS, party->transfer_flags);
-    for (unsigned int i = 0u; i < 3u; i++) {
-        yt2_write_u16(block + 0x26u + i * 4u, party->equip_counts[i]);
+    {
+        static const unsigned int equip_offsets[3] = {0x26u, 0x2Au, 0x2Cu};
+
+        for (unsigned int i = 0u; i < 3u; i++) {
+            yt2_write_u16(block + equip_offsets[i], party->equip_counts[i]);
+        }
     }
     yt2_write_u16(block + 0x22u, party->keyring_bits);
     memcpy(block + 0xB4u, party->gold, 4u);

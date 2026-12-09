@@ -211,7 +211,7 @@ typedef struct yt2_party {
     uint8_t gold[4];
     uint8_t ore[4];
     uint8_t nuore[4];
-    /* Header 0x26/0x2A/0x2E: equipped toll-item counts (9475h/79h/7Bh). */
+    /* Header 0x26/0x2A/0x2C: equipped toll-item counts (9475h/79h/7Bh). */
     uint16_t equip_counts[3];
     /* Header 0x1A: v_9469 transfer/equipment bits (DGROUP-live). */
     uint16_t transfer_flags;

@@ -602,7 +602,8 @@ static void dialogue_skill_set(yt2_character *speaker, unsigned int flag)
     }
     word = (flag - 1u) / 16u;
     bit = (flag - 1u) % 16u;
-    if (word >= 7u) {
+    if (word >= sizeof(speaker->skill_flags) /
+                    sizeof(speaker->skill_flags[0])) {
         return;
     }
     /* Word 6 is the +0x118 word: carried_weight in the record. */
@@ -1723,9 +1724,65 @@ void yt2_dialogue_teleport_step(const yt2_cast_spell *record,
     }
 }
 
+int yt2_dialogue_quick_usable(const uint8_t *def, const uint8_t *row)
+{
+    uint16_t flags;
+
+    if (def == NULL) {
+        return 0;
+    }
+    flags = yt2_read_u16(def + 12u);
+    if ((flags & 0x0100u) != 0u) {
+        return 1;
+    }
+    if (row == NULL) {
+        return 0;
+    }
+    if ((flags & 0xC000u) != 0u) {
+        return (yt2_read_u16(row + 2u) & 0x0100u) != 0u;
+    }
+    if ((flags & 0x0800u) != 0u) {
+        return (yt2_read_u16(row + 2u) & 0x0040u) != 0u;
+    }
+    return 0;
+}
+
 int yt2_dialogue_cursor_valid(const uint8_t *def)
 {
     return def != NULL && (yt2_read_u16(def + 12u) & 1u) == 0u;
+}
+
+uint16_t yt2_dialogue_keyring_add(uint16_t bits, uint16_t row0)
+{
+    if ((row0 & 0x0080u) != 0u) {
+        return (uint16_t)(bits | (row0 & 0xFF00u));
+    }
+    return (uint16_t)(bits | (row0 >> 8));
+}
+
+int yt2_dialogue_keyring_match(uint16_t row0, uint16_t keyring_bits,
+                               int locked_path, uint16_t door_words0)
+{
+    unsigned int keybyte;
+
+    if (locked_path) {
+        if ((row0 & 0x0020u) != 0u) {
+            keybyte = keyring_bits & 0xFFu;
+        } else if ((row0 & 0x0040u) != 0u) {
+            keybyte = row0 >> 8;
+        } else {
+            return 0;
+        }
+    } else {
+        if ((row0 & 0x0020u) != 0u) {
+            keybyte = keyring_bits >> 8;
+        } else if ((row0 & 0x0080u) != 0u) {
+            keybyte = row0 >> 8;
+        } else {
+            return 0;
+        }
+    }
+    return (keybyte & (door_words0 >> 8)) != 0u;
 }
 
 int yt2_dialogue_pack_add(yt2_character *member, unsigned int id,
@@ -2134,6 +2191,210 @@ int yt2_dialogue_stair_card(unsigned int index, const char *const **lines,
     return 1;
 }
 
+
+static uint16_t dialogue_def16(const uint8_t *def, unsigned int offset)
+{
+    return yt2_read_u16(def + offset);
+}
+
+int yt2_dialogue_potion_apply(yt2_character *member, unsigned int id)
+{
+    uint16_t *current;
+    uint16_t maximum;
+
+    if (member == NULL) {
+        return 0;
+    }
+    switch (id) {
+    case 0x12u: /* HP +25% of max */
+        maximum = member->maximum.combat.hit_points;
+        if (maximum <= member->current.combat.hit_points) {
+            return 0;
+        }
+        current = &member->current.combat.hit_points;
+        *current = (uint16_t)(maximum / 4u + *current);
+        if (*current > maximum) {
+            *current = maximum;
+        }
+        return 1;
+    case 0x13u: /* HP +50% of max */
+        maximum = member->maximum.combat.hit_points;
+        if (maximum <= member->current.combat.hit_points) {
+            return 0;
+        }
+        current = &member->current.combat.hit_points;
+        *current = (uint16_t)(maximum / 2u + *current);
+        if (*current > maximum) {
+            *current = maximum;
+        }
+        return 1;
+    case 0x14u: /* HP full */
+        maximum = member->maximum.combat.hit_points;
+        if (maximum <= member->current.combat.hit_points) {
+            return 0;
+        }
+        member->current.combat.hit_points = maximum;
+        return 1;
+    case 0x1Du: /* MP +50% of max */
+        maximum = member->maximum.combat.magic_points;
+        if (maximum == 0u ||
+            maximum <= member->current.combat.magic_points) {
+            return 0;
+        }
+        current = &member->current.combat.magic_points;
+        *current = (uint16_t)(maximum / 2u + *current);
+        if (*current > maximum) {
+            *current = maximum;
+        }
+        return 1;
+    case 0x17u: /* MP full */
+        maximum = member->maximum.combat.magic_points;
+        if (maximum == 0u ||
+            maximum <= member->current.combat.magic_points) {
+            return 0;
+        }
+        member->current.combat.magic_points = maximum;
+        return 1;
+    case 0x18u: /* cure afflictions (status bits 0xE000) */
+        if ((member->status & 0xE000u) == 0u) {
+            return 0;
+        }
+        member->status &= (uint16_t)~0xE000u;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int yt2_dialogue_scroll_apply(yt2_character *member, const uint8_t *row)
+{
+    unsigned int percent;
+
+    if (member == NULL || row == NULL) {
+        return 0;
+    }
+    percent = dialogue_def16(row, 4u);
+    if ((dialogue_def16(row, 2u) & 0x8000u) != 0u) {
+        unsigned int klass = (unsigned int)member->class_id;
+        uint32_t value;
+
+        if (klass > 9u) klass -= 10u;
+        if (klass > 9u) klass -= 10u;
+        if (klass < 4u) {
+            member->status |= 0x8000u;
+            return 1;
+        }
+        value = ((uint32_t)member->maximum.combat.magic_points * percent +
+                 50u) /
+                100u +
+                member->current.combat.magic_points;
+        if (value > member->maximum.combat.magic_points) {
+            value = member->maximum.combat.magic_points;
+        }
+        member->current.combat.magic_points = (uint16_t)value;
+        return 1;
+    }
+    {
+        uint32_t value = ((uint32_t)member->maximum.combat.hit_points *
+                          percent +
+                          50u) /
+                         100u +
+                         member->current.combat.hit_points;
+
+        if (value > member->maximum.combat.hit_points) {
+            value = member->maximum.combat.hit_points;
+        }
+        member->current.combat.hit_points = (uint16_t)value;
+        return 1;
+    }
+}
+
+static uint32_t dialogue_price(const yt2_character *opener,
+                               const uint8_t *def, int markup)
+{
+    static const uint16_t thresholds[6] = {0x36u, 0x40u, 0x4Fu,
+                                           0x64u, 0x7Cu, 0x95u};
+    static const unsigned int discounts[7] = {55u, 45u, 35u, 25u,
+                                              15u, 8u, 2u};
+    uint8_t bcd[4];
+    unsigned int discount = discounts[0];
+    uint32_t price;
+
+    if (def == NULL) {
+        return 0u;
+    }
+    memcpy(bcd, def + 4u, 4u);
+    price = dialogue_bcd_to_u32(bcd);
+    if (opener != NULL) {
+        unsigned int skill = opener->current.skills.bartering;
+
+        for (unsigned int i = 0u; i < 6u; i++) {
+            if (skill > thresholds[i]) {
+                discount = discounts[i + 1u];
+            }
+        }
+    }
+    price = (price * (markup != 0 ? 100u + discount : 100u - discount) +
+             50u) /
+            100u;
+    return price;
+}
+
+uint32_t yt2_dialogue_sell_price(const yt2_character *opener,
+                                 const uint8_t *def)
+{
+    return dialogue_price(opener, def, 0);
+}
+
+uint32_t yt2_dialogue_buy_price(const yt2_character *opener,
+                                const uint8_t *def)
+{
+    return dialogue_price(opener, def, 1);
+}
+
+int yt2_dialogue_enhance_eligible(const yt2_dialogue *dialogue,
+                                  const uint8_t *def, const uint8_t *row)
+{
+    uint16_t flags;
+    unsigned int value;
+
+    if (dialogue == NULL || def == NULL || row == NULL) {
+        return 0;
+    }
+    flags = dialogue_def16(def, 12u);
+    if ((flags & 0x0A00u) != 0u) {
+        if ((dialogue_def16(row, 2u) & 0x0100u) == 0u) {
+            return 0;
+        }
+        value = dialogue_def16(row, 6u);
+    } else if ((flags & 0xC000u) != 0u) {
+        if ((dialogue_def16(row, 2u) & 0x0800u) == 0u) {
+            return 0;
+        }
+        value = dialogue_def16(row, 8u);
+    } else {
+        return 0;
+    }
+    return value >= dialogue->grant_offset &&
+           value <= dialogue->grant_amount;
+}
+
+/* fn_0B2D2: weapon arms on the param row gate word. */
+int yt2_dialogue_repair_eligible(const uint8_t *def, const uint8_t *row)
+{
+    uint16_t flags;
+
+    if (def == NULL || row == NULL) {
+        return 0;
+    }
+    flags = dialogue_def16(def, 12u);
+    if ((flags & 0xC000u) != 0u) {
+        return (dialogue_def16(row, 2u) & 0x0100u) != 0u;
+    }
+    return (flags & 0x0800u) != 0u &&
+           (dialogue_def16(row, 2u) & 0x0040u) != 0u;
+}
+
 void yt2_dialogue_challenge_dismiss(const uint8_t *bytes, size_t size,
                                     yt2_party *party, yt2_dialogue *dialogue,
                                     yt2_character *speaker, int quest_live)
@@ -2519,7 +2780,8 @@ static int dialogue_skill_test(const yt2_character *speaker,
     }
     word = (flag - 1u) / 16u;
     bit = (flag - 1u) % 16u;
-    if (word >= 7u) {
+    if (word >= sizeof(speaker->skill_flags) /
+                    sizeof(speaker->skill_flags[0])) {
         return 0;
     }
     if (word == 6u) {
@@ -3197,83 +3459,4 @@ int yt2_dialogue_tail_grants(yt2_party *party, yt2_dialogue *dialogue,
         }
     }
     return stat_granted;
-}
-
-static uint16_t dialogue_def16(const uint8_t *def, unsigned int offset)
-{
-    return yt2_read_u16(def + offset);
-}
-
-uint32_t yt2_dialogue_sell_price(const yt2_character *opener,
-                                 const uint8_t *def)
-{
-    static const uint16_t thresholds[6] = {0x36u, 0x40u, 0x4Fu,
-                                           0x64u, 0x7Cu, 0x95u};
-    static const unsigned int discounts[7] = {55u, 45u, 35u, 25u,
-                                              15u, 8u, 2u};
-    uint8_t bcd[4];
-    unsigned int discount = discounts[0];
-    uint32_t price;
-
-    if (def == NULL) {
-        return 0u;
-    }
-    memcpy(bcd, def + 4u, 4u);
-    price = dialogue_bcd_to_u32(bcd);
-    if (opener != NULL) {
-        unsigned int skill = opener->current.skills.bartering;
-
-        for (unsigned int i = 0u; i < 6u; i++) {
-            if (skill > thresholds[i]) {
-                discount = discounts[i + 1u];
-            }
-        }
-    }
-    price = (price * (100u - discount) + 50u) / 100u;
-    return price;
-}
-
-int yt2_dialogue_enhance_eligible(const yt2_dialogue *dialogue,
-                                  const uint8_t *def)
-{
-    uint16_t flags;
-    uint16_t gate;
-    unsigned int value;
-
-    if (dialogue == NULL || def == NULL) {
-        return 0;
-    }
-    flags = dialogue_def16(def, 12u);
-    gate = dialogue_def16(def, 4u);
-    if ((flags & 0x0A00u) != 0u) {
-        if ((gate & 0x0100u) == 0u) {
-            return 0;
-        }
-        value = dialogue_def16(def, 8u);
-    } else if ((flags & 0xC000u) != 0u) {
-        if ((gate & 0x0800u) == 0u) {
-            return 0;
-        }
-        value = dialogue_def16(def, 10u);
-    } else {
-        return 0;
-    }
-    return value >= dialogue->grant_offset &&
-           value <= dialogue->grant_amount;
-}
-
-int yt2_dialogue_repair_eligible(const uint8_t *def)
-{
-    uint16_t flags;
-    uint16_t gate;
-
-    if (def == NULL) {
-        return 0;
-    }
-    flags = dialogue_def16(def, 12u);
-    gate = dialogue_def16(def, 4u);
-    if ((flags & 0xC000u) != 0u && (gate & 0x0100u) != 0u) {
-        return 1;
-    }
-    return (flags & 0x0800u) != 0u && (gate & 0x0040u) != 0u;
 }

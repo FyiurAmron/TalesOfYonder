@@ -1064,6 +1064,40 @@ int test_dialogue(void)
         yt2_write_u16(def + 12, 1u);
         CHECK(!yt2_dialogue_cursor_valid(def));
         CHECK(!yt2_dialogue_cursor_valid(NULL));
+        /* Quick-use eligibility (fn_1789B/fn_1DC1A). */
+        memset(def, 0, sizeof(def));
+        yt2_write_u16(def + 12, 0x0100u);
+        CHECK(yt2_dialogue_quick_usable(def, NULL));
+        yt2_write_u16(def + 12, 0xC000u);
+        CHECK(!yt2_dialogue_quick_usable(def, NULL));
+        {
+            uint8_t row[12];
+
+            memset(row, 0, sizeof(row));
+            yt2_write_u16(row + 2, 0x0100u);
+            CHECK(yt2_dialogue_quick_usable(def, row));
+            yt2_write_u16(row + 2, 0x0040u);
+            CHECK(!yt2_dialogue_quick_usable(def, row));
+            yt2_write_u16(def + 12, 0x0800u);
+            CHECK(yt2_dialogue_quick_usable(def, row));
+            yt2_write_u16(row + 2, 0x0100u);
+            CHECK(!yt2_dialogue_quick_usable(def, row));
+        }
+        yt2_write_u16(def + 12, 0u);
+        CHECK(!yt2_dialogue_quick_usable(def, NULL));
+        CHECK(!yt2_dialogue_quick_usable(NULL, NULL));
+        /* Rings (def 0x0400, row word1 0x0400) fail the fn_1789B/
+           fn_16925 usable gate in B1 and B2 alike, so fn_19B42's
+           spell-item arm (row+2 & 0x600) is unreachable for them. */
+        {
+            uint8_t ring_row[12];
+
+            memset(ring_row, 0, sizeof(ring_row));
+            yt2_write_u16(ring_row + 2, 0x0400u);
+            yt2_write_u16(ring_row + 4, 76u);
+            yt2_write_u16(def + 12, 0x0400u);
+            CHECK(!yt2_dialogue_quick_usable(def, ring_row));
+        }
         CHECK(yt2_dialogue_pack_add(&member, 55u, 1u));
         CHECK(member.pack[0].id == 55u && member.pack[0].count == 1u);
         CHECK(yt2_dialogue_pack_add(&member, 55u, 2u));
@@ -1189,6 +1223,73 @@ int test_dialogue(void)
         CHECK(card_lines == 16u);
         CHECK(strstr(lines[0], "D E S I G N E R S") != NULL);
         CHECK(!yt2_dialogue_stair_card(7u, &lines, &card_lines));
+    }
+
+    /* Item-use legs (fn_19B42 branches): potions, scrolls, prices. */
+    {
+        yt2_character member;
+        yt2_dialogue dlg;
+        uint8_t def[26];
+        uint8_t row[16];
+
+        memset(&member, 0, sizeof(member));
+        memset(&dlg, 0, sizeof(dlg));
+        member.current.combat.hit_points = 10u;
+        member.maximum.combat.hit_points = 20u;
+        member.current.combat.magic_points = 2u;
+        member.maximum.combat.magic_points = 20u;
+        CHECK(yt2_dialogue_potion_apply(&member, 0x12u));
+        CHECK(member.current.combat.hit_points == 15u);
+        member.current.combat.hit_points = 20u;
+        CHECK(!yt2_dialogue_potion_apply(&member, 0x14u));
+        CHECK(yt2_dialogue_potion_apply(&member, 0x1Du));
+        CHECK(member.current.combat.magic_points == 12u);
+        member.status = 0x8000u;
+        CHECK(yt2_dialogue_potion_apply(&member, 0x18u));
+        CHECK((member.status & 0xE000u) == 0u);
+        CHECK(!yt2_dialogue_potion_apply(&member, 0x18u));
+
+        memset(def, 0, sizeof(def));
+        yt2_write_u16(def + 4, 50u);
+        CHECK(yt2_dialogue_scroll_apply(&member, def));
+        CHECK(member.current.combat.hit_points == 20u);
+        yt2_write_u16(def + 2, 0x8000u);
+        member.class_id = YT2_CLASS_FIGHTER;
+        CHECK(yt2_dialogue_scroll_apply(&member, def));
+        CHECK((member.status & 0x8000u) != 0u);
+
+        /* Sell price: def BCD 1000 at +4, barter discount tiers. */
+        memset(def, 0, sizeof(def));
+        def[6] = 0x10u; /* BCD 1000 big-endian pairs at +4..+7 */
+        member.current.skills.bartering = 0u;
+        CHECK(yt2_dialogue_sell_price(&member, def) == 450u);
+        member.current.skills.bartering = 200u;
+        CHECK(yt2_dialogue_sell_price(&member, def) == 980u);
+        /* Buy price (fn_0CD82 0B2Ah): marked up, not discounted. */
+        member.current.skills.bartering = 0u;
+        CHECK(yt2_dialogue_buy_price(&member, def) == 1550u);
+        member.current.skills.bartering = 200u;
+        CHECK(yt2_dialogue_buy_price(&member, def) == 1020u);
+
+        /* Enhance/repair eligibility shapes (row gate/value words). */
+        memset(def, 0, sizeof(def));
+        memset(row, 0, sizeof(row));
+        dlg.grant_offset = 90u;
+        dlg.grant_amount = 110u;
+        yt2_write_u16(def + 12, 0x0A00u);
+        yt2_write_u16(row + 2, 0x0100u);
+        yt2_write_u16(row + 6, 100u);
+        CHECK(yt2_dialogue_enhance_eligible(&dlg, def, row));
+        yt2_write_u16(row + 6, 150u);
+        CHECK(!yt2_dialogue_enhance_eligible(&dlg, def, row));
+        yt2_write_u16(def + 12, 0xC000u);
+        yt2_write_u16(row + 2, 0x0100u);
+        CHECK(yt2_dialogue_repair_eligible(def, row));
+        yt2_write_u16(def + 12, 0x0800u);
+        yt2_write_u16(row + 2, 0x0040u);
+        CHECK(yt2_dialogue_repair_eligible(def, row));
+        memset(def, 0, sizeof(def));
+        CHECK(!yt2_dialogue_repair_eligible(def, row));
     }
 
     /* Bad NPC ids fail cleanly. */

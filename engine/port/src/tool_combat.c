@@ -58,12 +58,74 @@ static void tool_mkdir(const char *dir)
     mkdir(tmp, 0755);
 }
 
+static int tool_write(const char *path, const void *bytes, size_t size);
+
+/* Present sink: counts frames, and with --present-frames DIR
+   also writes each distinct frame (B1 present-dir layout:
+   frame_%05u.idx/.pal) so transient flights (missile bands,
+   bolt bursts) can be compared run-by-run against B1. */
+typedef struct tool_present_ctx {
+    unsigned int frames;
+    yt2_combat *combat;
+    const char *dir;
+    uint64_t last_fb;
+    uint64_t last_pal;
+    int have_last;
+} tool_present_ctx;
+
+static uint64_t tool_fnv(const uint8_t *data, size_t size)
+{
+    uint64_t hash = 0xCBF29CE484222325ull;
+
+    for (size_t i = 0u; i < size; i++) {
+        hash ^= data[i];
+        hash *= 0x100000001B3ull;
+    }
+    return hash;
+}
+
 static int tool_present(void *context)
 {
-    unsigned int *frames = (unsigned int *)context;
+    tool_present_ctx *ctx = (tool_present_ctx *)context;
 
-    if (frames != NULL) {
-        (*frames)++;
+    if (ctx == NULL) {
+        return YT2_STATUS_OK;
+    }
+    ctx->frames++;
+    if (ctx->dir != NULL && ctx->combat != NULL &&
+        ctx->combat->surface != NULL) {
+        yt2_surface *surface = ctx->combat->surface;
+        yt2_palette palette;
+        uint64_t fb_hash;
+        uint64_t pal_hash;
+
+        fb_hash = tool_fnv(surface->pixels,
+                           (size_t)COMBAT_WIDTH * COMBAT_HEIGHT);
+        pal_hash = 0u;
+        if (yt2_room_palette(ctx->combat->room, &palette) ==
+            YT2_STATUS_OK) {
+            if (ctx->combat->palette_override_on) {
+                palette = ctx->combat->palette_override;
+            }
+            pal_hash = tool_fnv(palette.rgb, sizeof(palette.rgb));
+        }
+        if (!ctx->have_last || fb_hash != ctx->last_fb ||
+            pal_hash != ctx->last_pal) {
+            char path[1024];
+
+            ctx->have_last = 1;
+            ctx->last_fb = fb_hash;
+            ctx->last_pal = pal_hash;
+            snprintf(path, sizeof(path), "%s/frame_%05u.idx", ctx->dir,
+                     ctx->frames);
+            tool_write(path, surface->pixels,
+                       (size_t)COMBAT_WIDTH * COMBAT_HEIGHT);
+            if (pal_hash != 0u) {
+                snprintf(path, sizeof(path), "%s/frame_%05u.pal",
+                         ctx->dir, ctx->frames);
+                tool_write(path, palette.rgb, sizeof(palette.rgb));
+            }
+        }
     }
     return YT2_STATUS_OK;
 }
@@ -668,6 +730,8 @@ int main(int argc, char **argv)
     const char *script_opt = NULL;
     const char *render_opt = NULL;
     const char *setup_opt = NULL;
+    const char *present_frames_opt = NULL;
+    tool_present_ctx present_ctx;
     yt2_pictures pictures;
     yt2_world world;
     yt2_items items;
@@ -681,7 +745,6 @@ int main(int argc, char **argv)
     FILE *script = NULL;
     char line[64];
     unsigned int step = 0u;
-    unsigned int frames = 0u;
     char dir[1024];
     int arg;
 
@@ -706,6 +769,9 @@ int main(int argc, char **argv)
             render_opt = argv[++arg];
         } else if (strcmp(argv[arg], "--setup-text") == 0 && arg + 1 < argc) {
             setup_opt = argv[++arg];
+        } else if (strcmp(argv[arg], "--present-frames") == 0 &&
+                   arg + 1 < argc) {
+            present_frames_opt = argv[++arg];
         } else {
             fprintf(stderr, "yt2p-combat: unknown option %s\n", argv[arg]);
             return 2;
@@ -735,10 +801,16 @@ int main(int argc, char **argv)
         yt2_error_abort(1);
     }
     party = &save.party;
+    memset(&present_ctx, 0, sizeof(present_ctx));
+    present_ctx.combat = &combat;
+    present_ctx.dir = present_frames_opt;
+    if (present_ctx.dir != NULL) {
+        tool_mkdir(present_ctx.dir);
+    }
     if (yt2_room_init(&room, &world, &pictures, &save, party,
                       0x1234u) != YT2_STATUS_OK ||
         yt2_room_embark(&room, &surface, tool_present,
-                        &frames) != YT2_STATUS_OK ||
+                        &present_ctx) != YT2_STATUS_OK ||
         yt2_combat_init(&combat, &room, &save, &pictures, &world,
                         &items, &surface) != YT2_STATUS_OK) {
         fprintf(stderr, "yt2p-combat: cannot embark\n");
@@ -774,7 +846,7 @@ int main(int argc, char **argv)
     yt2_room_render(&room, &surface);
     snprintf(dir, sizeof(dir), "%s/A00-setup", argv[4]);
     tool_mkdir(dir);
-    if (tool_dump(&combat, dir, frames, 0) != YT2_STATUS_OK) {
+    if (tool_dump(&combat, dir, present_ctx.frames, 0) != YT2_STATUS_OK) {
         fprintf(stderr, "yt2p-combat: cannot dump %s\n", dir);
         return 1;
     }
@@ -825,7 +897,10 @@ int main(int argc, char **argv)
                 is_right = key == 'r';
             } else if (key != 'S' && key != 'A' && key != 'F' &&
                        key != 'B' && key != 'L' && key != 'R' &&
-                       key != 'N' && key != ' ') {
+                       key != 'N' && key != ' ' && key != 'C' &&
+                       key != 0x1B) {
+                /* A bare ESC byte (0x1B) is the prompt-cancel key;
+                   a bare C is the cast verb (clicks carry coords). */
                 continue;
             }
             step++;
@@ -836,9 +911,9 @@ int main(int argc, char **argv)
                 tool_mouse_x = click_x;
                 tool_mouse_y = click_y;
                 if (yt2_combat_click(&combat, click_x, click_y, is_right,
-                                     tool_present, &frames) !=
+                                     tool_present, &present_ctx) !=
                         YT2_STATUS_OK ||
-                    yt2_combat_repaint(&combat, tool_present, &frames) !=
+                    yt2_combat_repaint(&combat, tool_present, &present_ctx) !=
                         YT2_STATUS_OK) {
                     fprintf(stderr, "yt2p-combat: step %u (click) failed\n",
                             step);
@@ -847,7 +922,7 @@ int main(int argc, char **argv)
                 }
             } else if (yt2_combat_key(&combat, (unsigned int)key,
                                       tool_present,
-                                      &frames) != YT2_STATUS_OK) {
+                                      &present_ctx) != YT2_STATUS_OK) {
                 fprintf(stderr, "yt2p-combat: step %u (%c) failed\n", step,
                         key);
                 fclose(script);
@@ -855,10 +930,11 @@ int main(int argc, char **argv)
             }
             snprintf(dir, sizeof(dir), "%s/A%02u-%c%u", argv[4], step,
                      is_click ? (is_right ? 'r' : 'C') :
-                                (key == ' ' ? '_' : key),
+                                (key == ' ' ? '_' :
+                                 key == 0x1B ? 'E' : key),
                      step);
             tool_mkdir(dir);
-            if (tool_dump(&combat, dir, frames, step > 5u) != YT2_STATUS_OK) {
+            if (tool_dump(&combat, dir, present_ctx.frames, step > 5u) != YT2_STATUS_OK) {
                 fprintf(stderr, "yt2p-combat: cannot dump %s\n", dir);
                 fclose(script);
                 return 1;
@@ -866,7 +942,7 @@ int main(int argc, char **argv)
         }
         fclose(script);
     }
-    printf("combat: %u steps %u frames %u sfx\n", step, frames,
+    printf("combat: %u steps %u frames %u sfx\n", step, present_ctx.frames,
            yt2_combat_sfx_count(&combat));
     return 0;
 }

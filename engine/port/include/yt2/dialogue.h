@@ -428,11 +428,12 @@ int yt2_dialogue_stair_card(unsigned int index, const char *const **lines,
                             unsigned int *count);
 
 /* Item-use legs (fn_19B42 branches): potion drink by item id, scroll
-   effect by def (percent of max), sell price with barter discount,
+   effect by param row (fn_1AF47 muls row+4 percent, tests row+2
+   8000h), sell price with barter discount,
    enhance/repair eligibility (fn_0B20D/fn_0B2D2 shapes).  Potion and
    scroll apply return 1 when the effect landed, 0 when blocked. */
 int yt2_dialogue_potion_apply(yt2_character *member, unsigned int id);
-int yt2_dialogue_scroll_apply(yt2_character *member, const uint8_t *def);
+int yt2_dialogue_scroll_apply(yt2_character *member, const uint8_t *row);
 uint32_t yt2_dialogue_sell_price(const yt2_character *opener,
                                  const uint8_t *def);
 /* fn_0CD82's other buffer (0B2Ah): the shop-stock price at the same
@@ -442,8 +443,8 @@ uint32_t yt2_dialogue_sell_price(const yt2_character *opener,
 uint32_t yt2_dialogue_buy_price(const yt2_character *opener,
                                 const uint8_t *def);
 int yt2_dialogue_enhance_eligible(const yt2_dialogue *dialogue,
-                                  const uint8_t *def);
-int yt2_dialogue_repair_eligible(const uint8_t *def);
+                                  const uint8_t *def, const uint8_t *row);
+int yt2_dialogue_repair_eligible(const uint8_t *def, const uint8_t *row);
 
 /*
  * Camp rest core (fn_0E7B2 loc_0E863/loc_0E994, shared by SAFE
@@ -460,9 +461,25 @@ int yt2_dialogue_repair_eligible(const uint8_t *def);
    created unit onto the caster's pack (existing stack else first
    empty slot).  Returns nonzero when placed/valid. */
 int yt2_dialogue_cursor_valid(const uint8_t *def);
+
+/* Quick-access right-click eligibility (fn_1789B + fn_1DC1A):
+   def flags&0x100, or param-row gates by def class. */
+int yt2_dialogue_quick_usable(const uint8_t *def, const uint8_t *row);
 int yt2_dialogue_pack_add(yt2_character *member, unsigned int id,
                           unsigned int count);
 
+/* Keyring (fn_1C09C accumulation, fn_19CD2 match): row0 is the key
+   item's param-row word 0, door_words0 the door record flags.
+   Accumulation: row0 bit 0x80 set keeps the hi byte hi, else the
+   hi byte folds into the low byte.  Match: locked path prefers
+   9471 lo then row0 hi via 0x40; special path 9471 hi then row0
+   hi via 0x80; tested against the door hi byte. */
+uint16_t yt2_dialogue_keyring_add(uint16_t bits, uint16_t row0);
+int yt2_dialogue_keyring_match(uint16_t row0, uint16_t keyring_bits,
+                               int locked_path, uint16_t door_words0);
+
+void yt2_dialogue_camp_advance(yt2_party *party, unsigned int units);
+unsigned int yt2_dialogue_camp_rest(yt2_party *party);
 
 /* camp_rest with the fn_0CE82 container leg: food inside member
    bags' stores (depth <= 3) is eaten too. */

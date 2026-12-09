@@ -294,6 +294,13 @@ typedef struct yt2_combat {
     /* Cursor-spell arm (loc_1C933, fn_0A444 click resolution). */
     int cast_cursor_armed;
     int cast_cursor_confirm; /* dialog-4 drop confirm pending */
+    /* Placement target picked at the confirm click: 0 = caster
+       pack fallback, 1 = pack cell, 2 = chest loot cell. */
+    int cast_cursor_target_kind;
+    unsigned int cast_cursor_target_member;
+    unsigned int cast_cursor_target_cell;
+    int cast_cursor_x;
+    int cast_cursor_y;
     uint16_t cast_cursor_value; /* v_40E2 */
     uint16_t cast_cursor_hp;    /* v_40E4 */
     uint16_t cast_cursor_word;  /* v_40E6 */
@@ -302,6 +309,7 @@ typedef struct yt2_combat {
     int dialogue_picker_itemuse; /* picker is a potion/scroll target */
     unsigned int dialogue_picker_item;
     unsigned int dialogue_picker_pack_member;
+    unsigned int map_use_item; /* 30/31 pending map modal (tool_play) */
     unsigned int dialogue_pending_npc; /* speaker!=0 open awaiting pick */
     int dialogue_riddle_open;
     int dialogue_riddle_wait; /* 0 none, 1 wrong-answer wait, 2 right */
@@ -409,6 +417,15 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
  * UI is open; never presents.
  */
 void yt2_combat_sheet_retain(yt2_combat *combat);
+
+/*
+ * Door bump (loc_01236/fn_0784D): paint the facing door's lock
+ * info for the saved opener (active[0], else assigned[0]) and
+ * latch the side-panel sticky bit. Consumes the room pending
+ * flag; no-op without one or without a door record.
+ */
+int yt2_combat_door_bump(yt2_combat *combat,
+                         yt2_room_present_fn present, void *context);
 
 /*
  * Left-hold (B1's 50CC 6 press): a held portrait opens the stat

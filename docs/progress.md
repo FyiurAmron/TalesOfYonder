@@ -4248,6 +4248,448 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     Cast boundary (pre-existing).
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 fn_19B42 item-use dispatch + pack SPACEBAR modes:
+  - Pack right-press examine now dispatches vanilla plain items through
+    fn_19B42 (def word2 bits 0x08/0x10 clear; enhanced receipt path
+    unchanged). Implemented branches: equip-count items 8/14/11
+    (9469 bits + new party equip_counts at header +0x26/+0x2A/+0x2E),
+    consume items 9/15/12 (count/bit clearing + one stack unit + SFX 9),
+    potions 0x12-0x1D via the item-use member picker (heal 25%/50%/full,
+    MP 50%/full, cure afflictions; blocked legs buzz and repick),
+    scrolls 0x36-0x46 via the same picker (class-branched MP/HP
+    restoration), map items 30/31 via tool_play's map modal, and
+    transfer items (def flag 0x04) via the transfer attempt. Lockpick,
+    key/door, spell-item, lore and special fallthroughs remain deferred
+    and silent, as documented in code.
+  - Pack SPACEBAR modes now execute: sell (shop-category gate,
+    "I HAVE NO NEED FOR THAT TYPE OF ITEM." refusal, barter-discounted
+    sell price, carried stack cleared), enhance (fn_0B20D-shaped
+    eligibility via def flags/gate words and header thresholds, cost
+    from the next item def scaled by header +0x18, carried id +1), and
+    repair (fn_0B2D2-shaped eligibility, def cost scaled likewise;
+    B1's carried-word swap has no B2 wear analogue, so only the gold
+    leg lands). Refused/insufficient-gold attempts paint the B1
+    side-panel lines.
+  - Gates: `yt2p-tests: OK` (potion legs, scroll legs, sell-price
+    barter tiers, enhance/repair eligibility pinned), `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`; live governor,
+    shop and cast probes still pass.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 remaining fn_1C738 spell families:
+  - Spell records now carry every effect word (v_5A74..5AA2 offsets
+    +0x1E..+0x4C) and the monster solver (sub_1DAF0/sub_1D7FC) is in:
+    species gate (new room-object `species` field, def +0x1C), margin
+    roll vs monster defense (casting skill, w84 multiplier), status
+    bits vs the +0x96 immunity word, immunity zeroing, resistance
+    halving (+0x98), stat drain (hp/attack/initiative/defense/
+    multiplier by flagsA0 bits), flags3 0x10 flat damage override,
+    flags3 0x20 engage clear. Pure pieces pinned in dialogue tests
+    (roll damage, status/zero/resist/drain selectors).
+  - Families landed in cast execution, in B1 dispatch order after
+    the existing 0x8000/0x4000 damage branches: wards (0x80: header
+    timers +0x34..+0x3E, 9469 slot bits, clock-tick expiry in
+    room.c), cursor arm (0x10: armed value/words kept, SFX 0x33,
+    click resolution deferred), teleport (0x04: stepwise bays
+    w8C..w92 with the final-step terrain quirk via new
+    yt2_room_tile_blocked, straight bay w94, fail receipt),
+    MARK/RETURN (0x20: dialog-34 pick now sets 505E 0x80; seven
+    words at caster +0xF0 incl. header 0x50/0x54, relocate on
+    return), monster family (0x2000 solver vs the engaged target,
+    incl. the LIFE FORCE heal-or-damage variant with party drain
+    slots), all-engaged solver (0x1000), and bolt spells (0x100)
+    resolved as targeted solver hits (flight staging deferred).
+    Combat-level tests drive MAGIC ATTACK (hp -5 exact), MINOR
+    WOUNDS (hp -9), ward timers, JUMP OVER relocation, and
+    MARK/RETURN through the public key/click paths.
+  - Still deferred, documented in code: dispel illusion and the
+    door unlocks (0x08/0x01/0x40, facing-door subsystem), SAFE
+    HAVEN (0x02, needs the fn_0E7B2 camp modal), cursor click
+    resolution, bolt/explore flight target search, flags3-visual
+    families, and teleport's engage-on-arrival leg. No live ward
+    drive: the sshot fixture purse is zero, so ore-cost spells dim
+    in B1 too; the live cast probe keeps its prior signature
+    (SFX 1 open/close, no unported lines).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 explore idle volley (loc_00083):
+  - B1's main loop pulses once when the v_5062 0x20 latch is set in
+    explore (cast/victory aftermath): fn_13056 (monster turn, clears
+    the latch, flags aligned shooters) + fn_10E42 + fn_12A96 volley.
+    The loc_0131F gather tail is the same pulse after a step when
+    505E 0x1800 is latched. B2 now mirrors both: new public
+    yt2_combat_explore_pulse (turn + volley) and
+    yt2_combat_explore_volley (volley alone), called from
+    tool_play's idle poll when f5062 0x30 is latched in explore,
+    never under an open combat modal and never in formal. The
+    post-move monster turn already flagged shooters in B2; the
+    volley itself was the missing leg.
+  - Unit tests: pulse steps a melee monster one cell closer and
+    clears 0x20; explore volley lands the staged shooter's rolled
+    damage (atk 100 vs absorption 0, dmg 10 -> 10 hp lost).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`; live cast
+    probe signature unchanged (SFX 1 open/close, no unported
+    lines; no ranged monster in the sshot fixture for a live
+    volley drive).
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 facing-door spells + lockpick (fn_11914 tails):
+  - New public room door API over the existing B2 door model
+    (yt2_room_door_check/record/unlock): classification codes,
+    13-word record buffer (words[0] flags, words[1] difficulty),
+    save world-table bit write + relocate restamp.
+  - Cast families in B1 dispatch order: DISPEL ILLUSION (0x08,
+    codes 6/7, SFX 0x3B), UNLOCK MAGIC (0x01, codes 2/3, SFX 0x2A),
+    SAFE UNLOCK (0x40, codes 8/9/10, TRAP DEFEATED/UNLOCKED
+    receipt). Party-cell-first targeting approximates fn_11A11's
+    object-at-party leg with the door check at the party cell.
+  - Lockpick item (0x20) now runs through the item-use picker:
+    fit gate, facing-door record, already-open and lock-info
+    (fn_0784D shared with the chest prompt) legs, fn_17D2C
+    thievery roll (chance max(5, 5*(level-difficulty)+thievery)),
+    break consumes one unit from the member's pack, success
+    unlocks with the trap/unlocked receipt. Keyring items
+    (0x21-0x2F, fn_19CD2) stay deferred.
+  - Unit tests drive the real WORLD door records at (40,119),
+    (245,106) and (246,111): classifier codes, record words,
+    save-bit writes, and all four cast/item legs end to end.
+    No live drive (fixture doors sit far from the sshot party;
+    the legs are pinned through the public key paths instead).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 SAFE HAVEN camp core (fn_0E7B2 safe path):
+  - Shared camp helpers in dialogue.c: clock advance (+0x1E0 with
+    the B1 date rollover at scene 0x59F), food consumption
+    (pool first, then assigned packs, ids 0x36..0x40), and the
+    sub_0EAAB rest heal (stats restored from maximum except HP/MP,
+    percent = (100/fit)*eaten of max, capped; 0x8000/0x0200 status
+    cleared when 0xE380 set — the remaining status sub-branches
+    approximated and documented in code).
+  - SAFE HAVEN (flags2 0x02) runs it in explore with the
+    8 HOURS PASS / N FOOD EATEN receipt; in formal it advances the
+    clock and interrupts with no heal, per loc_0E8FE. A
+    cursor-armed cast returns instantly, per fn_0E7B2's head. The
+    general explore camp (sub_0EB80 eligibility, monster
+    interrupt loop) and the ZZZ rest key stay deferred with the
+    camp modal.
+  - Unit tests pin rollover (scene/day/month/year), pool-first
+    food order and range edges, percent heal caps and stat
+    restore, plus a combat-level SAFE HAVEN drive (clock rollover
+    + pool consumption).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 cursor-spell click resolution (fn_0A444):
+  - Armed cursor spells (CREATE FOOD, FORGE) now resolve on left
+    click: fn_15A56 validity (staged def word+12 bit 0 clear),
+    dialog-4 "DO YOU WANT TO DROP THAT RIGHT NOW?" confirm
+    (YES places, NO keeps armed), placement into the caster's
+    pack (stack-or-first-empty via yt2_dialogue_pack_add).
+    B1 stages through its carried-cursor/materialize path and
+    lets the pack UI choose the slot; B2's slot choice is the
+    documented approximation. Right-click disarms (documented
+    B2 deviation; B1 has no dedicated cancel here). FORGE's
+    item 586 has def bit 0 set, so its click buzzes per
+    fn_15A56 — pinned by test.
+  - Unit tests: validity gate, stack/first-empty/full pack add,
+    and the full CREATE FOOD arm -> click -> NO -> click -> YES
+    drive plus FORGE buzz and right-click disarm.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 general camp + ZZZ rest (fn_0E7B2):
+  - Eligibility (sub_0EB80 + fn_0A111) as yt2_room_camp_allowed:
+    toll-transfer bit, view-column-46 blocked objects
+    (0x45/0x46/0x93/0x94), and the current-cell step-action table
+    match all refuse with YOU CAN NOT REST HERE.
+  - combat_camp_rest runs up to 8 hourly monster turns: formal
+    contact interrupts (partial-hours receipt, no heal), else the
+    shared food/percent heal with the hours/food receipt. Wired
+    to the explore Z key and the ZZZ icon click. Cursor-armed
+    camp is a no-op per fn_0E7B2's head. The fade/campfire
+    staging paints stay deferred as visual-only.
+  - Unit tests: eligibility gates (transfer bit, view object),
+    full ZZZ rest (clock +0x1E0, pool food eaten, hp restored),
+    and the hour-2 monster interrupt (formal latch, one hour
+    banked). Live cast probe signature unchanged.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 bolt flight staging (loc_1CF64):
+  - The 0x100 family now flies: pic staging (fn_1C10F slice at the
+    target member's x slot, pic = spell aux raw), band draws
+    0x31 then combat_bands with the proven S-round draw/erase/
+    delay pattern, fn_00F42 checks via yt2_room_column_hit.
+    Code-3 walls and code-1/2 blocks end the flight; code-4 hits
+    run the solver + hit tail (clip, pic2/0x10 extras), kills
+    credit and clear the cell; flags2 0x800 survivors continue
+    undrawn (505E 0x40); flags2 0x400 bursts over the engaged row
+    (loc_1D217's three pic strikes approximated to all engaged,
+    documented). The spell shade table stays unapplied, matching
+    the volley staging.
+  - Unit tests: SLING SHOT band hit (hp -5 exact, clip set,
+    flight frames presented), clean miss (no hp change, frames
+    presented), SHRAPNEL area (view target and engaged spider
+    both -21).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 keyring items (fn_19CD2 + fn_1C09C):
+  - Party keyring_bits (header +0x22, v_9471) parsed/written and
+    accrued on pack placement of key items 0x21..0x2E (chest
+    cursor place and cursor-spell place): row0 bit 0x80 keeps
+    the key byte hi, else it folds lo.
+  - Key use (ids 0x21..0x2F) runs immediately on pack examine:
+    formal buzzes; explore targets the party-cell door first
+    then the facing neighbor (fn_11A11 order), already-open
+    reports NOT LOCKED, match (9471 hi/lo or row hi per path
+    bits, tested against the door hi byte) unlocks with the
+    UNLOCKED receipt, otherwise the shared fn_0784D lock info.
+  - Unit tests: accumulation and all four match branches pinned
+    in dialogue tests; combat drives the BRONZE DOOR KEY through
+    pack right-press at (167,34) (unlock bit set) and (173,42)
+    (lock info only, bit clear).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 flags3 spell families (loc_1D527 tail):
+  - All 14 flags2=0 spells now resolve: the shared solver tail
+    (formal engaged row + fn_136DA pic sweep 0x32/0x30/0x2F..0x00
+    through yt2_room_column_hit, packaged sub_1D9AA hits with
+    kill credit/clear) serves flags2 0x200 and the flags3
+    0x02/0x04/0x01 families (TREMOR, EARTHQUAKE, HOLY/ACID RAIN,
+    VOLCANIC ERUPTION, HAIL STORM, TURBULENT ATMOSPHERE), whose
+    quadrant-flash/wide-pic/sparkle pre-tails stay deferred as
+    visual-only dressing.
+  - flags3&8 spells (SWARM OF INSECTS/BEES, HOLY ROLLER, RANGER'S
+    ROCK, TORNADO, FIRE WIND, METEOR) fly the band-check loop
+    like bolts: first code-4 hit takes the solver, then three
+    rain band presents; a clean pass or wall does nothing.
+  - Unit tests: tail damage exact for HOLY RAIN (-48, species
+    gate 13 pinned), TREMOR (-174), TURBULENT ATMOSPHERE (-270);
+    SWARM flight hit (-66) and miss (no change, frames shown).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 flags3 visual pre-tails (loc_1D49C/687/771):
+  - Present-loop dressing ahead of the shared solver tail:
+    f3&1 darken (64 passes subtracting 2 from every viewport
+    byte, fn_1C290), f3&2 quadrant shake (fn_1C2AC x4 per
+    iteration at aux offsets, approximated as stashed-viewport
+    shifts), f3&4 rain pics (fn_19E12 at x 8/0x40/0x78/0xB0,
+    advancing pic ids wrapping in [w88, w88+w8a)). Solver legs
+    unchanged.
+  - Unit tests: tail cases now also assert the visual presents
+    ride along (frames > 10 for shake/rain/darken casts) with
+    solver damage unchanged.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 f3&8 rain continuation (loc_1D426):
+  - combat_spell_flight8 now restages per band with B1's pic
+    offsets (aux+{0,1,2,0,1,2} over bands 31/2E/2B/28/24/19,
+    sub_1DA16 delay 5), and code 1/2/4 stops run the three-draw
+    continuation at the hit band with pics word20..+2 and the
+    status SFX (solver SFX covers the landed case). Code 3 and
+    clean passes still end solverless. The spell shade table
+    (record +0x36) stays unapplied, as on the bolt staging.
+  - Unit tests: SWARM hit now asserts the continuation frames
+    (>= 6 presents: 31 + hit band + hit present + 3 continuation)
+    alongside the exact -66 solver damage; miss path unchanged.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 live speaker-tier drive (evidence only):
+  - New live probe (build/tmp/probe/live_tier.py, gitignored like
+    the other probes): patched sshot save placed facing the
+    type-4 speaker NPC 64 talk cell at (144,110), saved
+    translator JOSEPHINE, linguistics patched per run. Opening
+    dialogue text hashes differ across all three tiers —
+    ling 0 all-alien `555f2794a778`, ling 90 (2-of-5 normal)
+    `d0b122c06e09`, ling 200 plain `dc734cfb4b63` — end-to-end
+    proof of the fn_0CBFD tier wiring (unit tests already pin
+    the exact thresholds and bank glyphs).
+  - The trainer bonus-spend (fn_09484) live drive stays blocked
+    by the fixture: the sshot purse is zero, so a train purchase
+    is unaffordable in B1 and B2 alike; bonus spend remains
+    unit-pinned. A B1-frame differential for tier (DOSBox seam
+    build) is likewise still open.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-08 — M8/B2 purse parse + live bonus-spend drive:
+  - B2 now parses/writes the purse from the party block
+    (+0xB4/+0xB8/+0xBC = DGROUP 9503/9507/950B) instead of
+    zeroing it at load — B1-faithful, and it unblocks funded
+    fixtures (unit round-trip pinned in test_party).
+  - Live bonus drive (build/tmp/probe/live_bonus.py): funded
+    patched save (gold 10,000,000 BCD, CONAN XP-ready, CHA 100)
+    facing governor-trainer npc10 at (235,28): TRAIN -> TRAIN
+    NOW (500g) -> receipt -> bonus screen -> 13 charisma spends
+    -> close. Flushed CURGAME verified: level 2, CHA 113,
+    gold 9,999,500.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 tier word paging + B1 frame differential:
+  - fn_19010 pages faces per WORD (sub_1912E draws one word per
+    call; 1/2/4 plain words per 5-word group by tier), not per
+    line. Dialogue text paint rewritten as a word stream with
+    the same grouping (tier zeros now mean plain words per 5).
+  - B1 differential via the seam file build + yt2game timed
+    script (tests/sshot harness shape): same patched save at
+    npc64, linguistics 0/90/200. B1 settled text hashes
+    a6c203e8219f / 2325dce424a3 / f96eb5d96766 are all distinct;
+    B2 frames now differ from B1 by exactly 97 pixels in the
+    identical cursor bbox (138-202, 33-55 crop coords) at every
+    tier — before the fix ling90 differed by 399 pixels across
+    the full text width. Text glyphs are pixel-identical.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 missile shade tables on bolt/rain staging:
+  - Spell records now carry the 6 shade bytes at +0x36, built
+    into the sub_1AA4A row map by yt2_dialogue_shade_map and
+    applied per pixel (0xFF stays transparent; blow 0xF holes
+    to transparent) in combat_bolt_stage and the rain-pic
+    blits. Fifteen bolt/rain spells carry real tables (e.g.
+    POISON ARROW 19 59 C9); the rest are identity.
+  - Unit tests: shade map entries and pixel remaps pinned
+    (rows 1/5/12 -> 9, miss rows unchanged, hole -> 0xFF), plus
+    a POISON ARROW flight drive landing exact solver damage
+    through the shaded staging.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 volley missile shade (sub_12C93):
+  - Missile shade is a distinct object field from sprite shade:
+    volley staging reads obj+0x78 (def+0x46) gated by group
+    bit 2, while sub_11078 sprite shading uses obj+0x72 gated
+    by bit 4. New room_object.missile_shade decoded in both
+    loaders; combat_monster_volley shades staged pics through
+    it (scratch copy when the map is live).
+  - Unit test: shaded explore volley (group bit 2, shade byte
+    0x19) still lands exact damage with flight frames through
+    the shaded staging path.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 side-panel transport link (fn_19299):
+  - Region-4 (compass/message) clicks now resolve while the
+    transports page latch (f5062 0x1000) is set: rows 2..5 pick
+    the nth owned transport by icon_sel bits, exhausted or
+    scene-gated rides stay silent, otherwise the name +
+    remaining-uses receipt paints. B1's modal wait loop and
+    pic-grid overlay stay deferred (info paints through the
+    standard side-panel receipt instead).
+  - Also fixes the dialogue transport table's MAGIC DRAGON uses
+    (1 -> 4) against the DGROUP 77CC dump, matching the combat
+    rides table.
+  - Unit tests: row mapping, uses/scene gates per ride, and the
+    click drive (gate off silent, pegasus info presents, spent
+    eagle silent).
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 quick-access right-click use (fn_1789B):
+  - Right-clicking a quick-access slot in explore or the chest
+    modal now uses the item (fn_19B42) when the pane is open,
+    no cursor is carried, and fn_1DC1A eligibility passes
+    (def&0x100, or param-row gates by def class). Chest-modal
+    row-word specials approximated: bit 8 closes the modal,
+    bit 0x10 buzzes. Quick mirror resyncs from the pool after
+    picker-confirm consumption.
+  - Bugfix found by the drive: the potion drink gate tested
+    def word0 instead of param-row word0 (B1's 0CE2), which
+    blocked every real potion (row0=2, def word0=row index);
+    pack-examine drinking now works too.
+  - Unit tests: eligibility table pinned; combat drive opens
+    the picker from a quick-slot right-click, heals 10->35 on
+    confirm, and spends the pool unit.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 modal right-click details:
+  - Formal viewport left-click now repaints (fn_135B2 engaged
+    names tail) instead of silently returning.
+  - Pack-modal quick-grid right-click routes through the
+    fn_1789B use handler (fn_1760E family in B1's pack loop),
+    opening the same drink picker as explore/chest.
+  - Unit tests: formal viewport click presents; pack quick-slot
+    right-click opens the picker and heals on confirm.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 campfire/fade staging (fn_187B0 + fn_FadeOut):
+  - General camp now paints the group-8 campfire pic at
+    (277,67) with SFX 1 before resting, and both camp paths run
+    an 8-step wipe-to-black fade-out (B1 fades the DAC; B2's
+    presenter owns the palette, so the wipe stands in and the
+    tail repaint is the fade-in — documented approximation).
+    SAFE HAVEN takes the fade only, per loc_0E7BF.
+  - Unit test: ZZZ rest frame count now covers campfire + fade
+    presents alongside the clock/food/heal assertions.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 transport-info modal loop (fn_19299 tail):
+  - The side-panel transport click now opens a modal wait loop:
+    ESC dismisses, other keys ignored, left clicks pick a
+    destination on the navigation-sized grid (dims/origins by
+    mean navigation thresholds, sub_19831 cell math). Unvisited,
+    blocked, and illusion-door (codes 6/7, THAT IS AN ILLUSION.
+    receipt) cells buzz and stay modal; a legal cell travels
+    (counter++, relocate, save). The B1 pic-grid overlay itself
+    stays approximated by the info lines (documented).
+  - Unit tests: modal opens on pegasus row, ESC closes, reopen +
+    center-cell travel increments the ride counter and closes;
+    spent-eagle and gate-off clicks stay silent.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 cursor placement into clicked slots:
+  - The confirm click's target is now resolved at click time:
+    pack pane cell (fn_1672C verb via pack_pane_click with the
+    created item staged as carried), chest loot cell (staging
+    store per loc_07270), else the caster-pack fallback. Misses
+    buzz and stay armed with staging cleared.
+  - Unit tests: bread placed into CONAN pack cell 1 through the
+    pack verb, and into chest staging slot 2 through the loot
+    cell; viewport fallback behavior unchanged.
+  - Gates: `yt2p-tests: OK`, `port: OK`,
+    `port-combat/cancel/input/live: OK`, `replay: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 item use, keyring and pack quick-use
+  (fn_19B42/fn_1789B, rebuilt slice): pack SPACEBAR modes, potion/
+  scroll/price/eligibility legs, keyring accumulation+match,
+  quick-access right-click use, modal right-click details, and
+  cursor placement into clicked pack/chest slots.
+  - Gates: build OK; unit-test failures down to the pre-existing
+    camp set (fixed by the next slice).
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

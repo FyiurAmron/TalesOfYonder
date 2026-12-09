@@ -220,6 +220,9 @@ typedef struct yt2_room {
     unsigned int tick;
     /* Last sound effect id (v_5142 step / v_5148 bump / 0xA teleport). */
     uint16_t last_sfx;
+    /* Door-bump pending (loc_01236): the combat layer paints the
+       fn_0784D lock info for the facing door cell. */
+    unsigned int bump_door_pending;
     /* Mutable terrain row 60 (the step animation rewrites it). */
     uint16_t terrain60[6];
     /* D0-DF rotator phase (sub_100F3 steps). */
@@ -337,6 +340,23 @@ void yt2_room_mark_visited(yt2_room *room);
    checks (fn_00E6C/fn_00EA6); intermediate steps pass terrain 0/1,
    the final step does not.  Out of bounds blocks. */
 int yt2_room_tile_blocked(const yt2_room *room, int x, int y, int last);
+
+/*
+ * Facing-door classification (fn_11914) and record access
+ * (fn_07727/fn_077C4 buffers) for the unlock spells and the
+ * lockpick/key item uses.  yt2_room_door_check returns the B1
+ * v_50CC code (0 = none/open) and the stamp word.  The record
+ * helper fills the 13-word door record (words[0] flags,
+ * words[1] difficulty*100), reports the 0x4000 locked path and
+ * the save world-table open bit.  yt2_room_door_unlock sets that
+ * bit (the B1 FileWrite tail); the caller relocates to restamp.
+ */
+unsigned int yt2_room_door_check(yt2_room *room, unsigned int x,
+                                 unsigned int y, uint16_t *stamp);
+int yt2_room_door_record(const yt2_room *room, unsigned int x,
+                         unsigned int y, uint16_t words[13],
+                         int *locked_path, int *open_bit);
+int yt2_room_door_unlock(yt2_room *room, unsigned int x, unsigned int y);
 
 /* One game tick: countdowns, gates, rotation/sky/scene events. */
 int yt2_room_tick(yt2_room *room);

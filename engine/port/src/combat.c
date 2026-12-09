@@ -1,12 +1,6 @@
 #include "yt2/combat.h"
-static int combat_loot_peek(yt2_combat *combat, int x, int y,
-                            yt2_room_present_fn present, void *context);
-static void combat_flush_staged(yt2_combat *combat);
-static int combat_transfer_consume(yt2_combat *combat, unsigned int id);
 static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
                                     unsigned int id, int plus, int statleg);
-static uint32_t combat_cast_bcd_value(const uint8_t bcd[4]);
-static void combat_cast_bcd_set(uint8_t bcd[4], uint32_t value);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -123,15 +117,40 @@ static void combat_monster_turn(yt2_combat *combat, unsigned int engaged,
 static void combat_build_queue(yt2_combat *combat);
 static void combat_paint_highlight(yt2_combat *combat);
 static void combat_transport_grid_paint(yt2_combat *combat);
+static uint32_t combat_cast_bcd_value(const uint8_t bcd[4]);
+static void combat_cast_bcd_set(uint8_t bcd[4], uint32_t value);
+static int combat_transfer_consume(yt2_combat *combat, unsigned int id);
+static int combat_pack_staged_price(yt2_combat *combat, unsigned int id,
+                                    const uint8_t *def, uint8_t out[4]);
+static void combat_flush_staged(yt2_combat *combat);
+static int combat_toll_transform(yt2_combat *combat, unsigned int from,
+                                 unsigned int to);
+static int combat_toll_off(yt2_combat *combat, unsigned int t);
+static int combat_transfer_attempt(yt2_combat *combat, unsigned int id,
+                                   int *paint);
+static void combat_dialogue_save_party(yt2_combat *combat);
+static void combat_facing_neighbor(const yt2_party *party, int *x, int *y);
+static void chest_set_side_panel(yt2_combat *combat, const char *l0,
+                                 uint8_t c0, const char *l1, uint8_t c1,
+                                 const char *l2, uint8_t c2);
+static int combat_loot_peek(yt2_combat *combat, int x, int y,
+                            yt2_room_present_fn present, void *context);
+static void combat_lock_info(yt2_combat *combat, yt2_character *member,
+                             uint16_t flags, uint16_t word);
+static void chest_close(yt2_combat *combat);
+static void chest_close_ex(yt2_combat *combat, int quiet);
+static int combat_quick_right(yt2_combat *combat, int x, int y, int in_chest,
+                              yt2_room_present_fn present, void *context);
 static void combat_paint_sheet(yt2_combat *combat,
                                const yt2_character *member, unsigned int slot);
 static void combat_paint_sheet_panel(yt2_combat *combat,
                                      const yt2_character *member);
 static void member_stats(yt2_combat *combat, const yt2_character *member);
 static yt2_character *combat_dialogue_speaker(yt2_combat *combat);
+static yt2_character *combat_dialogue_opener(yt2_combat *combat);
 static void combat_facing_neighbor(const yt2_party *party, int *x, int *y);
 static void combat_delay(yt2_combat *combat, unsigned int ticks);
-static void combat_rederive(yt2_character *member);
+static void combat_rederive(yt2_combat *combat, yt2_character *member);
 static void combat_recompute(yt2_combat *combat, yt2_character *member);
 static void combat_write16(uint8_t *bytes, uint16_t value);
 static void combat_apply_damage(yt2_combat *combat,
@@ -249,10 +268,19 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->spell_item_cast = 0;
     combat->cast_cursor_armed = 0;
     combat->cast_cursor_confirm = 0;
+    combat->cast_cursor_target_kind = 0;
+    combat->cast_cursor_target_member = 0u;
+    combat->cast_cursor_target_cell = 0u;
+    combat->cast_cursor_x = 0;
+    combat->cast_cursor_y = 0;
     combat->cast_cursor_value = 0u;
     combat->cast_cursor_hp = 0u;
     combat->cast_cursor_word = 0u;
     combat->dialogue_picker_translate = 0;
+    combat->dialogue_picker_itemuse = 0;
+    combat->dialogue_picker_item = 0u;
+    combat->dialogue_picker_pack_member = 0u;
+    combat->map_use_item = 0u;
     combat->dialogue_pending_npc = 0u;
     combat->dialogue_riddle_open = 0;
     combat->dialogue_riddle_wait = 0;
@@ -551,7 +579,7 @@ static void combat_fumble(yt2_combat *combat, yt2_character *member,
     slot->aux = (uint16_t)combat_item_die(combat, id, NULL);
     slot->staged = 1;
     combat_apply_damage(combat, present, context);
-    combat_rederive(member);
+    combat_rederive(combat, member);
 }
 
 /*
@@ -2144,7 +2172,7 @@ static void combat_stat_effect(yt2_combat *combat, yt2_combat_damage *slot,
     if ((combat->status_mask_any & 0xC0u) == 0u) {
         member->status &= (uint16_t)(combat->status_mask & 0xFFC0u);
     }
-    combat_rederive(member);
+    combat_rederive(combat, member);
     yt2_room_update_skill_flags(combat->room->party);
     combat_level_up(combat, member);
 }
@@ -2207,7 +2235,7 @@ static void combat_bonus_apply(yt2_combat *combat, yt2_character *member,
         slot = (unsigned int)(member - party->roster) + 1u;
         combat_item_bonus_apply(combat, slot, id, plus, 0);
     }
-    combat_rederive(member);
+    combat_rederive(combat, member);
     yt2_room_update_skill_flags(party);
 }
 
@@ -2260,7 +2288,7 @@ static void combat_equip_effect(yt2_combat *combat, yt2_combat_damage *slot,
                               (uint16_t)(have - combat_read16(def + 10)));
         }
     }
-    combat_rederive(member);
+    combat_rederive(combat, member);
     yt2_room_update_skill_flags(combat->room->party);
 }
 
@@ -3190,7 +3218,42 @@ static int combat_repaint_impl(yt2_combat *combat,
                 }
             }
         }
-        if (combat->dialogue_picker_open) {
+        if (combat->dialogue_picker_open &&
+            combat->dialogue_picker_translate) {
+            /* fn_0A834 dialog 11 paints WHO WILL TRANSLATE? even
+               when the confirm routes through the item-use picker
+               (lore rows, fn_1BBF0). */
+            yt2_text_draw(combat->surface, 240, 96, "WHO WILL", 0x8Au);
+            yt2_text_draw(combat->surface, 240, 102, "TRANSLATE?", 0x8Au);
+        } else if (combat->dialogue_picker_open &&
+                   combat->dialogue_picker_itemuse) {
+            /* fn_11F83: item text (3 lines at def+19) opaque. */
+            const uint8_t *def = NULL;
+            const uint8_t *row = NULL;
+
+            if (combat_item(combat, combat->dialogue_picker_item, &def,
+                            &row) == YT2_STATUS_OK && def != NULL) {
+                const char *cursor = (const char *)def + 19;
+                char line[32];
+
+                for (unsigned int i = 0u; i < 3u; i++) {
+                    unsigned int j = 0u;
+
+                    while (cursor[j] != '\0' && j < sizeof(line) - 1u) {
+                        line[j] = cursor[j];
+                        j++;
+                    }
+                    line[j] = '\0';
+                    yt2_text_draw_opaque(combat->surface, 240,
+                                         96 + (int)i * 6, line, 0x0Fu, 0x04u);
+                    if (cursor[j] == '\0') {
+                        cursor += j + 1u;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        } else if (combat->dialogue_picker_open) {
             /* fn_0A834 dialogs 10/11: WHO WILL BARTER?/TRANSLATE? */
             yt2_text_draw(combat->surface, 240, 96, "WHO WILL", 0x8Au);
             yt2_text_draw(combat->surface, 240, 102,
@@ -4877,7 +4940,7 @@ static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
         combat_write16(slot_bytes + off, cur);
     }
     yt2_party_parse_character(slot_bytes, &party->roster[slot - 1u]);
-    combat_rederive(&party->roster[slot - 1u]);
+    combat_rederive(combat, &party->roster[slot - 1u]);
     /* fn_0ABEC: party means plus the map/quick access panel flip. */
     yt2_room_update_skill_flags(party);
     if ((party->explore_flags & 0x4000u) != 0u &&
@@ -5015,12 +5078,12 @@ static void combat_item_receipt(yt2_combat *combat, unsigned int id,
             }
         } else if ((f5060 & 0x08u) != 0u) {
             if (price == NULL ||
-                !yt2_dialogue_enhance_eligible(&combat->dialogue, def)) {
+                !yt2_dialogue_enhance_eligible(&combat->dialogue, def, row)) {
                 return;
             }
             label = "COST:";
         } else if ((f5060 & 0x04u) != 0u) {
-            if (price == NULL || !yt2_dialogue_repair_eligible(def)) {
+            if (price == NULL || !yt2_dialogue_repair_eligible(def, row)) {
                 return;
             }
             label = "COST:";
@@ -5050,11 +5113,490 @@ void yt2_combat_new_party(yt2_combat *combat)
     yt2_paperdoll_new_party(&combat->paperdoll);
 }
 
+
+/* Side-panel message for the pack SPACEBAR legs (sub_09175/sub_09206
+   cant shape: fn_06EA4 wipe + v_505E|100h, then fn_13E8C opaque
+   lines at (240,96) color 0F on bg 4). */
+static void combat_pack_message(yt2_combat *combat,
+                                const char *const *lines, unsigned int count,
+                                yt2_room_present_fn present, void *context)
+{
+    chest_side_panel_clear(combat, 1);
+    combat->room->f505e |= 0x100u;
+    for (unsigned int i = 0u; i < count; i++) {
+        yt2_text_draw_opaque(combat->surface, 240, 96 + (int)i * 6, lines[i],
+                             0x0Fu, 0x04u);
+    }
+    if (present != NULL) {
+        present(context);
+    }
+}
+
+/* fn_19CD2 keyring use: facing-door record (party cell first per
+   fn_11A11, then the neighbor), keyring match, unlock + restamp.
+   Formal attempts buzz. */
+static void combat_keyring_use(yt2_combat *combat, unsigned int id,
+                               const uint8_t *row,
+                               yt2_room_present_fn present, void *context)
+{
+    yt2_party *party = combat->room->party;
+    uint16_t words[13];
+    int locked_path = 0;
+    int open_bit = 0;
+    unsigned int lx = 0u;
+    unsigned int ly = 0u;
+    int found = 0;
+    int nx;
+    int ny;
+
+    if ((combat->room->f5064 & 0x1000u) != 0u) {
+        combat_sfx(combat, 3u);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (yt2_room_door_record(combat->room, party->x, party->y, words,
+                             &locked_path, &open_bit)) {
+        found = 1;
+        lx = party->x;
+        ly = party->y;
+    } else {
+        combat_facing_neighbor(party, &nx, &ny);
+        if (nx >= 0 && ny >= 0 &&
+            yt2_room_door_record(combat->room, (unsigned int)nx,
+                                 (unsigned int)ny, words, &locked_path,
+                                 &open_bit)) {
+            found = 1;
+            lx = (unsigned int)nx;
+            ly = (unsigned int)ny;
+        }
+    }
+    if (!found) {
+        combat_sfx(combat, 3u);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (open_bit) {
+        chest_set_side_panel(combat, CHEST_TEXT_NOT_LOCKED,
+                             CHEST_SIDE_PANEL_COLOR, NULL, 0u, NULL, 0u);
+    } else if (yt2_dialogue_keyring_match(row != NULL ? combat_read16(row)
+                                                      : 0u,
+                                          party->keyring_bits, locked_path,
+                                          words[0])) {
+        combat_sfx(combat, 0x2Au);
+        chest_set_side_panel(combat, "UNLOCKED", CHEST_SIDE_PANEL_COLOR,
+                             NULL, 0u, NULL, 0u);
+        (void)yt2_room_door_unlock(combat->room, lx, ly);
+        yt2_room_relocate(combat->room);
+        combat_dialogue_save_party(combat);
+    } else {
+        yt2_character *member = NULL;
+
+        for (unsigned int i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+            unsigned int slot = party->assigned[i];
+
+            if (slot != 0u && slot <= YT2_ROSTER_SLOTS &&
+                (party->roster[slot - 1u].status & 0x1C40u) == 0u) {
+                member = &party->roster[slot - 1u];
+                break;
+            }
+        }
+        if (member != NULL) {
+            combat_lock_info(combat, member, words[0], words[1]);
+        }
+    }
+    (void)id;
+    if (present != NULL) {
+        present(context);
+    }
+}
+
+/* fn_1C09C pickup: key items 0x21..0x2E accrue keyring bits when
+   placed in a pack. */
+static void combat_keyring_add(yt2_combat *combat, unsigned int id,
+                               const uint8_t *def)
+{
+    const uint8_t *row;
+
+    if (id < 0x21u || id > 0x2Eu || def == NULL) {
+        return;
+    }
+    row = yt2_item_param_row(combat->items, def);
+    if (row == NULL) {
+        return;
+    }
+    combat->room->party->keyring_bits = yt2_dialogue_keyring_add(
+        combat->room->party->keyring_bits, combat_read16(row));
+}
+
+/* fn_19B42 item use (called from the pack right-press examine path
+   for plain items: def word2 bits 8/0x10 clear, loc_08A7A). */
+static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
+                            unsigned int id, yt2_room_present_fn present,
+                            void *context)
+{
+    yt2_party *party = combat->room->party;
+    const uint8_t *def = NULL;
+    const uint8_t *row = NULL;
+    unsigned int t;
+
+    if (combat_item(combat, id, &def, &row) != YT2_STATUS_OK || def == NULL) {
+        return;
+    }
+    if (id == 8u || id == 14u || id == 11u) {
+        /* Equip toll equipment (fn_10B7E): 9469 bit + counter, and
+           the found slot's id lights in place (8->9, 14->15,
+           11->12). The 50F6 toll-tick arm rides the S0FBA slice. */
+        static const uint16_t bits[3] = {0x2000u, 0x0800u, 0x0400u};
+
+        if ((party->transfer_flags & 2u) != 0u) {
+            combat_sfx(combat, 3u);
+            return;
+        }
+        t = id == 8u ? 0u : id == 14u ? 1u : 2u;
+        party->transfer_flags |= bits[t];
+        party->equip_counts[t]++;
+        (void)combat_toll_transform(combat, id, id + 1u);
+        pack_paint_member(combat, pack_member);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (id == 9u || id == 15u || id == 12u) {
+        /* Consume toll equipment (fn_10AEE): lit slot rewrites to
+           its unlit id; the unit is not deleted. */
+        t = id == 9u ? 0u : id == 15u ? 1u : 2u;
+        (void)combat_toll_off(combat, t);
+        pack_paint_member(combat, pack_member);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (id == 0x1Eu || id == 0x1Fu) {
+        /* Map items: tool_play opens the overhead map modal. */
+        combat->map_use_item = id;
+        return;
+    }
+    if (id == 0x20u) {
+        /* Lockpick (fn_1AD22): member pick, then the facing-door
+           attempt in the picker confirm. */
+        combat->dialogue_picker_open = 1;
+        combat->dialogue_picker_itemuse = 1;
+        combat->dialogue_picker_item = id;
+        combat->dialogue_picker_pack_member = pack_member;
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (id >= 0x21u && id <= 0x2Fu) {
+        /* Key items (fn_19CD2 keyring match). */
+        combat_keyring_use(combat, id, row, present, context);
+        return;
+    }
+    if (id >= 0x12u && id <= 0x1Du) {
+        /* Potions (fn_1AFF2 drink path, param-row word0 &2). */
+        if (row != NULL && (combat_read16(row) & 2u) != 0u) {
+            combat->dialogue_picker_open = 1;
+            combat->dialogue_picker_itemuse = 1;
+            combat->dialogue_picker_item = id;
+            combat->dialogue_picker_pack_member = pack_member;
+            if (present != NULL) {
+                present(context);
+            }
+        }
+        return;
+    }
+    if (id >= 0x36u && id <= 0x46u) {
+        /* Scrolls (fn_1AF47). */
+        combat->dialogue_picker_open = 1;
+        combat->dialogue_picker_itemuse = 1;
+        combat->dialogue_picker_item = id;
+        combat->dialogue_picker_pack_member = pack_member;
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if ((combat_read16(def) & 4u) != 0u) {
+        /* Transfer items (fn_1DC44): the door-transfer attempt. */
+        int paint = 0;
+
+        if ((combat->room->f5064 & 0x1000u) != 0u) {
+            combat_sfx(combat, 3u);
+            return;
+        }
+        (void)combat_transfer_attempt(combat, combat_read16(def + 4),
+                                      &paint);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    /* Spell items (fn_1DC94), lore (fn_1BBF0), specials (fn_1B3D6)
+       and the remaining fn_19B42 fallthroughs stay deferred/silent. */
+}
+
+/* Pack SPACEBAR modes (loc_08C97): sell 0x10 / enhance 8 / repair 4. */
+static int combat_pack_spacebar(yt2_combat *combat,
+                                yt2_room_present_fn present, void *context)
+{
+    yt2_party *party = combat->room->party;
+    const uint8_t *def = NULL;
+    const uint8_t *row = NULL;
+    unsigned int id = combat->chest_carried;
+    unsigned int mode = combat->dialogue_pack_mode;
+    uint32_t gold;
+
+    if (id == 0u ||
+        combat_item(combat, id, &def, &row) != YT2_STATUS_OK || def == NULL) {
+        return YT2_STATUS_OK;
+    }
+    gold = combat_cast_bcd_value(party->gold);
+    if (mode == 0x10u) {
+        yt2_dialogue_keyword keyword;
+        uint16_t shop_type = 0u;
+        uint32_t price;
+        yt2_character *opener = NULL;
+        static const char *const refuse[4] = {"\"I HAVE NO  ", "NEED FOR    ",
+                                              "THAT TYPE OF", "ITEM.\"      "};
+
+        if (combat->dialogue_open &&
+            yt2_dialogue_keyword_at(combat->world->bytes,
+                                    combat->world->size, &combat->dialogue,
+                                    combat->dialogue.current,
+                                    &keyword) == YT2_STATUS_OK) {
+            shop_type = keyword.type;
+        }
+        if ((combat_read16(def + 16u) & shop_type) == 0u) {
+            combat_pack_message(combat, refuse, 4u, present, context);
+            return YT2_STATUS_OK;
+        }
+        if (party->active[0] != 0u && party->active[0] <= YT2_ROSTER_SLOTS) {
+            opener = &party->roster[party->active[0] - 1u];
+        }
+        price = yt2_dialogue_sell_price(opener, def);
+        /* Sell journal (5100/5104/5106) for the ESC undo. */
+        combat->sell_journal_valid = 1;
+        combat->sell_journal_id = id;
+        combat->sell_journal_count = combat->chest_carried_count;
+        combat->sell_journal_weight = combat->chest_carried_weight;
+        combat->sell_journal_price = price;
+        combat_cast_bcd_set(party->gold, gold + price);
+        combat->chest_cursor = 0u;
+        combat->chest_carried = 0u;
+        combat->chest_carried_count = 0u;
+        combat->chest_carried_weight = 0u;
+        combat->paperdoll.cursor = 0u;
+        combat->paperdoll.carried = 0u;
+        combat->paperdoll.carried_count = 0u;
+        combat->paperdoll.carried_weight = 0u;
+        chest_side_panel_clear(combat, 1);
+        combat->room->f505e &= (uint16_t)~0x100u;
+        combat_gold_paint(combat);
+        combat_dialogue_save_party(combat);
+        if (present != NULL) {
+            present(context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (mode == 8u) {
+        static const char *const cant[2] = {"I CAN NOT", "ENHANCE THAT"};
+        static const char *const poor[3] = {"YOU DON'T   ", "HAVE ENOUGH ",
+                                            "GOLD!       "};
+        const uint8_t *next = NULL;
+        uint32_t cost;
+
+        if (!combat->dialogue_open ||
+            !yt2_dialogue_enhance_eligible(&combat->dialogue, def, row)) {
+            combat_pack_message(combat, cant, 2u, present, context);
+            return YT2_STATUS_OK;
+        }
+        if (combat_item(combat, id + 1u, &next, &row) != YT2_STATUS_OK ||
+            next == NULL) {
+            combat_pack_message(combat, cant, 2u, present, context);
+            return YT2_STATUS_OK;
+        }
+        cost = (combat_cast_bcd_value(next + 4u) *
+                    combat->dialogue.price_multiplier +
+                50u) /
+               100u;
+        if (gold < cost) {
+            combat_pack_message(combat, poor, 3u, present, context);
+            return YT2_STATUS_OK;
+        }
+        combat_cast_bcd_set(party->gold, gold - cost);
+        combat->chest_carried = (uint16_t)(id + 1u);
+        combat->paperdoll.carried = combat->chest_carried;
+        combat->chest_cursor = chest_def_icon(next);
+        combat->paperdoll.cursor = combat->chest_cursor;
+        chest_side_panel_clear(combat, 1);
+        combat->room->f505e &= (uint16_t)~0x100u;
+        {
+            /* Restage (fn_0CD82) + receipt for the enhanced item. */
+            yt2_character *member = NULL;
+            uint8_t staged[4];
+            const uint8_t *price = NULL;
+            unsigned int asi = combat->pack_current;
+
+            if (asi >= 1u && asi <= YT2_PARTY_ASSIGNED_MAX &&
+                party->assigned[asi - 1u] != 0u) {
+                member = &party->roster[party->assigned[asi - 1u] - 1u];
+            }
+            if (combat_pack_staged_price(combat, combat->chest_carried,
+                                         next, staged)) {
+                price = staged;
+            }
+            combat_item_receipt(combat, combat->chest_carried, 0u,
+                                member, price);
+        }
+        combat_dialogue_save_party(combat);
+        if (present != NULL) {
+            present(context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (mode == 4u) {
+        static const char *const cant[2] = {"I CAN NOT", "REPAIR THAT"};
+        static const char *const poor[3] = {"YOU DON'T   ", "HAVE ENOUGH ",
+                                            "GOLD!       "};
+        uint8_t staged[4];
+        uint32_t cost;
+
+        if (!yt2_dialogue_repair_eligible(def, row) ||
+            !combat_pack_staged_price(combat, id, def, staged)) {
+            combat_pack_message(combat, cant, 2u, present, context);
+            return YT2_STATUS_OK;
+        }
+        cost = combat_cast_bcd_value(staged);
+        if (gold < cost) {
+            combat_pack_message(combat, poor, 3u, present, context);
+            return YT2_STATUS_OK;
+        }
+        combat_cast_bcd_set(party->gold, gold - cost);
+        chest_side_panel_clear(combat, 1);
+        combat->room->f505e &= (uint16_t)~0x100u;
+        /* Wear-word swap (sub_09206): carried id := carried count
+           word (the pristine subtype), count := 0. */
+        combat->chest_carried = (uint16_t)combat->chest_carried_count;
+        combat->chest_carried_count = 0u;
+        combat->paperdoll.carried = combat->chest_carried;
+        combat->paperdoll.carried_count = 0u;
+        {
+            /* Restage + receipt for the repaired item (sub_09206
+               tail): fn_0CD82 with count 0 leaves bx stale at the
+               new record (fn_02262(0) copies nothing), so the
+               staged repair cost is def(new id)+4 x mult. */
+            const uint8_t *new_def = NULL;
+            yt2_character *member = NULL;
+            unsigned int asi = combat->pack_current;
+            uint8_t staged2[4];
+            const uint8_t *price2 = NULL;
+
+            if (asi >= 1u && asi <= YT2_PARTY_ASSIGNED_MAX &&
+                party->assigned[asi - 1u] != 0u) {
+                member = &party->roster[party->assigned[asi - 1u] - 1u];
+            }
+            if (combat_item(combat, combat->chest_carried, &new_def,
+                            NULL) == YT2_STATUS_OK &&
+                new_def != NULL) {
+                uint32_t restage =
+                    (combat_cast_bcd_value(new_def + 4u) *
+                         combat->dialogue.price_multiplier +
+                     50u) /
+                    100u;
+
+                combat_cast_bcd_set(staged2, restage);
+                price2 = staged2;
+                combat->chest_cursor = chest_def_icon(new_def);
+                combat->paperdoll.cursor = combat->chest_cursor;
+            }
+            combat_item_receipt(combat, combat->chest_carried, 0u,
+                                member, price2);
+        }
+        combat_dialogue_save_party(combat);
+        if (present != NULL) {
+            present(context);
+        }
+        return YT2_STATUS_OK;
+    }
+    return YT2_STATUS_OK;
+}
+
 /*
  * fn_16925: right-press on a member paperdoll. The shared verb stages
  * containers and reports examined hits; vanilla stays silent on
  * those (not even a name), enhanced paints the name+stats receipt.
  */
+/*
+ * loc_08A7A divert (shared by the pack right-press examine and the
+ * pack 'M' key): row word0 bit 8 closes the pack (sub_09032) and
+ * bit 0x10 buzzes (f5060&0x80) or closes with SFX 1; either way the
+ * pack loop then exits with v_50CC=2 and the caller runs fn_19B42
+ * outside the pack (loc_00465 / loc_068DE), so the use dispatch
+ * follows the close here. Plain rows dispatch in-pack.
+ */
+static void combat_pack_use_dispatch(yt2_combat *combat, unsigned int member,
+                                     unsigned int id,
+                                     yt2_room_present_fn present,
+                                     void *context)
+{
+    const uint8_t *def = NULL;
+    const uint8_t *row = NULL;
+    unsigned int i;
+
+    if (combat_item(combat, id, &def, &row) != YT2_STATUS_OK ||
+        def == NULL) {
+        return;
+    }
+    if (row != NULL && (combat_read16(row) & 8u) != 0u) {
+        if ((combat->room->f5060 & 0x80u) != 0u) {
+            combat_sfx(combat, 3u);
+            if (present != NULL) {
+                present(context);
+            }
+            return;
+        }
+        for (i = 1u; i <= 4u; i++) {
+            pack_flush_member(combat, i);
+        }
+        combat->pack_open = 0u;
+        combat->pack_current = 0u;
+        combat->chest_side_panel_lines = 0u;
+        chest_side_panel_clear(combat, 1);
+        combat->room->f505e &= (uint16_t)~0x100u;
+        combat->chest_compass_fresh = 1u;
+        combat->member_page = 1u;
+        (void)yt2_combat_repaint(combat, present, context);
+    } else if (row != NULL && (combat_read16(row) & 0x10u) != 0u) {
+        if ((combat->room->f5060 & 0x80u) != 0u) {
+            combat_sfx(combat, 3u);
+            if (present != NULL) {
+                present(context);
+            }
+            return;
+        }
+        combat_sfx(combat, 1u);
+        for (i = 1u; i <= 4u; i++) {
+            pack_flush_member(combat, i);
+        }
+        combat->pack_open = 0u;
+        combat->pack_current = 0u;
+        combat->chest_side_panel_lines = 0u;
+        chest_side_panel_clear(combat, 1);
+        combat->room->f505e &= (uint16_t)~0x100u;
+        combat->chest_compass_fresh = 1u;
+        combat->member_page = 1u;
+        (void)yt2_combat_repaint(combat, present, context);
+    }
+    combat_item_use(combat, member, id, present, context);
+}
+
 static void pack_examine(yt2_combat *combat, unsigned int member, int x,
                          int y, yt2_room_present_fn present, void *context)
 {
@@ -5098,9 +5640,16 @@ static void pack_examine(yt2_combat *combat, unsigned int member, int x,
     if (outcome != YT2_PAPERDOLL_EXAMINED || examined == 0u) {
         return;
     }
-    /* fn_19B42 use modal (potions, scrolls, lore gear),
-       deferred; silent in vanilla. */
+    /* fn_16925 gate (def&0x100 or fn_1DC1A), then the loc_08A7A
+       divert on row word0: bit 8 closes the pack (sub_09032),
+       bit 0x10 buzzes (f5060&0x80) or closes with SFX 1; else
+       fn_19B42. Enhanced keeps the receipt path below. */
     if (!yt2_boot_enhanced()) {
+        if (combat_item(combat, examined, &def, &row) != YT2_STATUS_OK ||
+            def == NULL || !yt2_dialogue_quick_usable(def, row)) {
+            return;
+        }
+        combat_pack_use_dispatch(combat, member, examined, present, context);
         return;
     }
     /* Enhanced receipt: the fn_11D04 body (pack member gates). */
@@ -5155,11 +5704,19 @@ static int combat_pack_staged_price(yt2_combat *combat, unsigned int id,
         return 1;
     }
     if (mode == 4u) {
-        uint32_t cost = (combat_cast_bcd_value(def + 4u) *
-                             combat->dialogue.price_multiplier +
-                         50u) /
-                        100u;
+        /* Repair fork (loc_0CE7D): cost base is def([40E6]) — the
+           carried count word read as the pristine item id. */
+        const uint8_t *base_def = yt2_item_def(
+            combat->items, combat->chest_carried_count);
+        uint32_t cost;
 
+        if (base_def == NULL) {
+            return 0;
+        }
+        cost = (combat_cast_bcd_value(base_def + 4u) *
+                    combat->dialogue.price_multiplier +
+                50u) /
+               100u;
         combat_cast_bcd_set(out, cost);
         return 1;
     }
@@ -5187,6 +5744,47 @@ static int pack_pane_click(yt2_combat *combat, unsigned int member, int x,
                       pack_origins[member - 1u][1], x, y);
     if (id == 0u || id == 9u) {
         return 0;
+    }
+    if (combat->chest_carried >= 0x21u && combat->chest_carried <= 0x2Eu &&
+        combat->chest_cursor != 0u) {
+        /* Drop onto item 47 (keyring socket, loc_1681C): fn_1C09C
+           accrues the key bit (SFX 4) and consumes the key; the
+           paperdoll verb itself stays silent here (it sees no
+           party keyring word). Non-keys fall through silently. */
+        unsigned int target = 0u;
+
+        if (id >= 1u && id <= 8u) {
+            unsigned int s;
+
+            target = character->pack[id - 1u].id;
+            for (s = 0u; s < YT2_CONTAINER_SLOTS; s++) {
+                if (character->stage[s].id != 0u) {
+                    target = character->stage[s].cells[id - 1u].id;
+                    break;
+                }
+            }
+        } else if (id >= 10u && id <= 15u) {
+            target = character->equipment[id - 10u].id;
+        } else {
+            target = character->effects[id > 20u ? 4u : id - 16u];
+        }
+        if (target == 0x2Fu) {
+            const uint8_t *def = NULL;
+
+            combat_sfx(combat, 4u);
+            if (combat_item(combat, combat->chest_carried, &def, NULL) ==
+                    YT2_STATUS_OK &&
+                def != NULL) {
+                combat_keyring_add(combat, combat->chest_carried, def);
+            }
+            combat->chest_carried = 0u;
+            combat->chest_carried_count = 0u;
+            combat->chest_carried_weight = 0u;
+            combat->chest_cursor = 0u;
+            pack_paint_member(combat, member);
+            combat->member_page = 1;
+            return 1;
+        }
     }
     combat->paperdoll.cursor = combat->chest_cursor;
     combat->paperdoll.carried = combat->chest_carried;
@@ -5249,6 +5847,11 @@ static int combat_pack_click(yt2_combat *combat, int x, int y, int right,
                              present, context);
             }
             return YT2_STATUS_OK;
+        }
+        if (hit == 2u) {
+            /* Quick-grid right-click use (loc_08915 fn_1760E
+               family; B2 routes through the fn_1789B handler). */
+            return combat_quick_right(combat, x, y, 0, present, context);
         }
         if (hit != 6u ||
             !yt2_room_portrait_hit(x, y, &member)) {
@@ -6062,11 +6665,11 @@ static void chest_prompt_opener(yt2_combat *combat)
                    CHEST_SIDE_PANEL_COLOR, NULL, 0u);
 }
 
-/* fn_0784D: locked-chest info (never opens; live-ungrounded). */
-static void chest_lock_info(yt2_combat *combat, yt2_character *member)
+/* fn_0784D body over record words (556A flags, 556C word): shared
+   by the chest prompt and the lockpick door leg. */
+static void combat_lock_info(yt2_combat *combat, yt2_character *member,
+                             uint16_t flags, uint16_t word)
 {
-    uint16_t flags = chest_read16(combat->chest_record + 0);
-    uint16_t word = chest_read16(combat->chest_record + 2);
     uint16_t thievery = member->current.skills.thievery;
 
     /* Prompt-phase text (fn_06F86 already wiped VGA). */
@@ -6092,19 +6695,97 @@ static void chest_lock_info(yt2_combat *combat, yt2_character *member)
                        0u, NULL, 0u);
         return;
     }
-    if (word != 0u && thievery >= 0x41u) {
+    if (word != 0u && thievery < 0x41u) {
         chest_set_side_panel(combat, CHEST_TEXT_LOCKED_AND, CHEST_SIDE_PANEL_COLOR,
                        CHEST_TEXT_TRAPPED, CHEST_SIDE_PANEL_COLOR, NULL, 0u);
         return;
     }
-    if ((flags & 0xFE00u) == 0u || thievery < 0x50u) {
-        chest_set_side_panel(combat, CHEST_TEXT_LOCKED, CHEST_SIDE_PANEL_COLOR, NULL,
-                       0u, NULL, 0u);
+    if ((flags & 0xFE00u) == 0u) {
+        if (word != 0u) {
+            chest_set_side_panel(combat, CHEST_TEXT_LOCKED_AND,
+                           CHEST_SIDE_PANEL_COLOR, CHEST_TEXT_TRAPPED,
+                           CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+        } else {
+            chest_set_side_panel(combat, CHEST_TEXT_LOCKED,
+                           CHEST_SIDE_PANEL_COLOR, NULL, 0u, NULL, 0u);
+        }
         return;
     }
-    /* Key identification names the required key (static-only). */
-    chest_set_side_panel(combat, CHEST_TEXT_REQUIRES, CHEST_SIDE_PANEL_COLOR,
-                   CHEST_TEXT_SPECIAL_KEY, CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+    if (thievery < 0x50u) {
+        chest_set_side_panel(combat, CHEST_TEXT_REQUIRES, CHEST_SIDE_PANEL_COLOR,
+                       CHEST_TEXT_SPECIAL_KEY, CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+        return;
+    }
+    /* Key identification by flag bits (8000 BRASS .. 0200 GOLD). */
+    {
+        static const char *const key_names[7] = {
+            "BRASS KEY", "BRONZE KEY", "COPPER KEY", "IRON KEY",
+            "STEEL KEY", "SILVER KEY", "GOLD KEY"
+        };
+        static const uint16_t key_bits[7] = {0x8000u, 0x4000u, 0x2000u,
+                                             0x1000u, 0x0800u, 0x0400u,
+                                             0x0200u};
+        const char *key_name = CHEST_TEXT_SPECIAL_KEY;
+        unsigned int k;
+
+        for (k = 0u; k < 7u; k++) {
+            if ((flags & key_bits[k]) != 0u) {
+                key_name = key_names[k];
+                break;
+            }
+        }
+        chest_set_side_panel(combat, CHEST_TEXT_REQUIRES, CHEST_SIDE_PANEL_COLOR,
+                       key_name, CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+    }
+}
+
+/* loc_01236 door bump: fn_16024 opener member, fn_11914 door
+   record at the facing cell, fn_0784D lock info. */
+int yt2_combat_door_bump(yt2_combat *combat,
+                         yt2_room_present_fn present, void *context)
+{
+    yt2_party *party;
+    unsigned int slot;
+    int nx;
+    int ny;
+    uint16_t words[13];
+    int locked_path = 0;
+    int open_bit = 0;
+
+    if (combat == NULL || combat->room == NULL ||
+        combat->room->party == NULL) {
+        return YT2_STATUS_ERROR;
+    }
+    if (combat->room->bump_door_pending == 0u) {
+        return YT2_STATUS_OK;
+    }
+    combat->room->bump_door_pending = 0u;
+    party = combat->room->party;
+    slot = party->active[0] != 0u ? party->active[0] : party->assigned[0];
+    if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return YT2_STATUS_OK;
+    }
+    combat_facing_neighbor(party, &nx, &ny);
+    if (nx < 0 || ny < 0 ||
+        !yt2_room_door_record(combat->room, (unsigned int)nx,
+                              (unsigned int)ny, words, &locked_path,
+                              &open_bit)) {
+        return YT2_STATUS_OK;
+    }
+    combat_lock_info(combat, &party->roster[slot - 1u], words[0], words[1]);
+    combat->room->f505e |= 0x100u;
+    combat->member_page = 1;
+    if (present != NULL) {
+        present(context);
+    }
+    return YT2_STATUS_OK;
+}
+
+/* fn_0784D: locked-chest info (never opens; live-ungrounded). */
+static void chest_lock_info(yt2_combat *combat, yt2_character *member)
+{
+    combat_lock_info(combat, member, chest_read16(combat->chest_record + 0),
+                     chest_read16(combat->chest_record + 2));
 }
 
 /* fn_073E3 head: enter the modal (stage + paint). */
@@ -6263,6 +6944,42 @@ static void chest_take(yt2_combat *combat, unsigned int cell)
         return;
     }
     flags = chest_def_flag(def);
+    if ((combat->room->f5060 & 0x20u) != 0u) {
+        /* Shop stock (fn_070EA -> sub_07B45): receipt first, then
+           the fn_0CD82 markup price (bartering of the saved opener,
+           v_94F3) against the gold purse; insufficient gold cancels
+           silently with the item still in its slot.  A priced take
+           never clears the stock slot or sets its taken bit (the
+           shop record is inexhaustible; sub_07B45 tail), and the
+           purse line repaints after the deduction. */
+        yt2_party *party = combat->room->party;
+        yt2_character *opener = combat_dialogue_opener(combat);
+        uint32_t price;
+        uint32_t gold;
+
+        /* The receipt presents as painted (fn_11F83's present);
+           the modal loop never repaints after a loot click, so
+           the session must not repaint over it. */
+        combat->member_page = 1;
+        price = yt2_dialogue_buy_price(opener, def);
+        {
+            uint8_t price_bcd[4];
+
+            combat_cast_bcd_set(price_bcd, price);
+            combat_item_receipt(combat, slot->id, 0u, opener, price_bcd);
+        }
+        gold = combat_cast_bcd_value(party->gold);
+        if (gold < price) {
+            return;
+        }
+        combat_cast_bcd_set(party->gold, gold - price);
+        combat->chest_cursor = chest_def_icon(def);
+        combat->chest_carried = slot->id;
+        combat->chest_carried_weight = chest_def_weight(def);
+        combat->chest_carried_count = slot->count;
+        combat_gold_paint(combat);
+        return;
+    }
     if ((flags & 0x80u) != 0u || (flags & 0x40u) != 0u ||
         (flags & 0x20u) != 0u) {
         /* Instant credit (SFX 7) with the side panel receipt. */
@@ -6272,10 +6989,11 @@ static void chest_take(yt2_combat *combat, unsigned int cell)
         char number[16];
         unsigned int value = slot->count;
 
-        if ((flags & 0x40u) != 0u) {
+        /* B1 credits in 80h (gold), 40h (ore), 20h (nuore) order. */
+        if ((flags & 0x80u) == 0u && (flags & 0x40u) != 0u) {
             purse = combat->room->party->ore;
             label = COMBAT_TEXT_ORE;
-        } else if ((flags & 0x20u) != 0u) {
+        } else if ((flags & 0x80u) == 0u && (flags & 0x20u) != 0u) {
             purse = combat->room->party->nuore;
             label = COMBAT_TEXT_NUORE;
         }
@@ -6339,6 +7057,30 @@ static void chest_drop_back(yt2_combat *combat)
                     return;
                 }
             }
+            if ((combat->room->f5060 & 0x20u) != 0u) {
+                /* Shop sell-back (loc_07324 -> sub_07BC1): credit
+                   the fn_0CD82 markup price, clear the cursor, wipe
+                   the side panel and repaint the purse.  The stock
+                   slot itself is untouched (a take never cleared
+                   it). */
+                yt2_party *party = combat->room->party;
+                yt2_character *opener = combat_dialogue_opener(combat);
+                uint32_t price;
+
+                combat->member_page = 1;
+                price = yt2_dialogue_buy_price(opener, def);
+                combat_cast_bcd_set(
+                    party->gold,
+                    combat_cast_bcd_value(party->gold) + price);
+                combat->chest_cursor = 0u;
+                combat->chest_carried = 0u;
+                combat->chest_carried_weight = 0u;
+                combat->chest_carried_count = 0u;
+                chest_side_panel_clear(combat, 1);
+                combat->room->f505e &= (uint16_t)~0x100u;
+                combat_gold_paint(combat);
+                return;
+            }
             combat->chest_staging[i].id = (uint16_t)id;
             combat->chest_staging[i].count = combat->chest_carried_count;
             combat->chest_taken &= (uint8_t)~(0x80u >> i);
@@ -6397,6 +7139,77 @@ static void chest_currency_pane(yt2_combat *combat)
 }
 
 /* fn_176EC on a quick access cell: drop, swap, pickup, or the currency pane. */
+/*
+ * Quick-access right-click use (fn_1789B -> fn_19B42): pane-open
+ * gate, carried-cursor block, fn_1DC1A eligibility.  In the chest
+ * modal the row-word specials apply (loc_07627/66A): bit 8 closes
+ * quietly through the shared close (taken-byte write included,
+ * SFX 6 suppressed), bit 0x10 buzzes.
+ */
+static int combat_quick_right(yt2_combat *combat, int x, int y, int in_chest,
+                              yt2_room_present_fn present, void *context)
+{
+    yt2_party *party = combat->room->party;
+    unsigned int cell;
+    yt2_chest_slot *slot;
+    const uint8_t *def = NULL;
+    const uint8_t *row = NULL;
+    unsigned int id;
+    unsigned int member;
+
+    if ((party->explore_flags & 0x1000u) == 0u) {
+        return YT2_STATUS_OK;
+    }
+    cell = chest_hit(quick_access_cells, 9u, x, y);
+    if (cell < 4u || cell > 9u) {
+        return YT2_STATUS_OK;
+    }
+    slot = &combat->quick_access[cell - 4u];
+    if (slot->id == 0u || combat->chest_cursor != 0u) {
+        return YT2_STATUS_OK;
+    }
+    id = slot->id;
+    if (combat_item(combat, id, &def, &row) != YT2_STATUS_OK ||
+        !yt2_dialogue_quick_usable(def, row)) {
+        return YT2_STATUS_OK;
+    }
+    if (in_chest && row != NULL) {
+        uint16_t row0 = combat_read16(row);
+
+        /* loc_0760F tail: bit 8 quiet-dismisses (loc_07627, no
+           SFX 6), bit 10h takes the normal sub_07AD9 close. */
+        if ((row0 & 8u) != 0u) {
+            if ((combat->room->f5060 & 0x80u) != 0u) {
+                combat_sfx(combat, 3u);
+                if (present != NULL) {
+                    present(context);
+                }
+                return YT2_STATUS_OK;
+            }
+            chest_close_ex(combat, 1);
+            return yt2_combat_repaint(combat, present, context);
+        }
+        if ((row0 & 0x10u) != 0u) {
+            if ((combat->room->f5060 & 0x80u) != 0u) {
+                combat_sfx(combat, 3u);
+                if (present != NULL) {
+                    present(context);
+                }
+                return YT2_STATUS_OK;
+            }
+            chest_close(combat);
+            return yt2_combat_repaint(combat, present, context);
+        }
+    }
+    member = combat->pack_current != 0u ? combat->pack_current : 1u;
+    combat_item_use(combat, member, id, present, context);
+    for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+        combat->quick_access[i].id = party->pool[i].id;
+        combat->quick_access[i].count = party->pool[i].count;
+    }
+    return YT2_STATUS_OK;
+}
+
 static void quick_access_click(yt2_combat *combat, unsigned int cell)
 {
     if (cell >= 1u && cell <= 3u) {
@@ -6435,7 +7248,17 @@ static void quick_access_click(yt2_combat *combat, unsigned int cell)
         }
         if (slot->id == 0x2Fu && combat->chest_carried >= 0x21u &&
             combat->chest_carried <= 0x2Eu) {
-            /* Gem socket (fn_1C09C): live-ungrounded, keep counting. */
+            /* Gem socket (fn_1C09C): SFX 4, accrue the key bit,
+               consume the carried key. */
+            {
+                const uint8_t *def = NULL;
+
+                combat_sfx(combat, 4u);
+                if (combat_item(combat, combat->chest_carried, &def,
+                                NULL) == YT2_STATUS_OK && def != NULL) {
+                    combat_keyring_add(combat, combat->chest_carried, def);
+                }
+            }
             combat->chest_cursor = 0u;
             combat->chest_carried = 0u;
             combat->chest_carried_weight = 0u;
@@ -6562,10 +7385,15 @@ static void chest_equip_bonuses(yt2_combat *combat, yt2_character *member,
     }
 }
 
-/* fn_0AB61: rederive capacity and base combat bonuses. */
-static void combat_rederive(yt2_character *member)
+/* fn_0AB61: rederive capacity and base combat bonuses, then
+   fn_0B3D2 recompute (current/max combat stats reset from
+   bases+equipment).  The recompute tail is load-bearing: an
+   equip/stat hit wipes potion-raised combat stats back to
+   their derived values in B1. */
+static void combat_rederive(yt2_combat *combat, yt2_character *member)
 {
     yt2_party_rederive(member);
+    combat_recompute(combat, member);
 }
 
 /* fn_0B3D2: recompute current/max combat stats from bases+equipment. */
@@ -6675,7 +7503,7 @@ static void chest_portrait_drop(yt2_combat *combat, unsigned int position)
             chest_equip_bonuses(combat, member,
                                 party->assigned[position - 1u], id);
         }
-        combat_rederive(member);
+        combat_rederive(combat, member);
     } else {
         unsigned int placed = 0u;
 
@@ -6691,6 +7519,8 @@ static void chest_portrait_drop(yt2_combat *combat, unsigned int position)
             combat_sfx(combat, 3u);
             return;
         }
+        /* B1 accrues keyring bits only on socketing into item 47
+           (fn_1C09C's two sites); plain placement does not. */
     }
     if (id != 0x11u) {
         member->carried_weight += combat->chest_carried_weight;
@@ -6795,6 +7625,24 @@ static yt2_character *combat_dialogue_speaker(yt2_combat *combat)
         return NULL;
     }
     return &party->roster[slot - 1u];
+}
+
+/* fn_0CD82's pricing member: v_94F3 (active[0], the member the
+   dialogue picker saved), falling back to the first assigned member
+   when no opener is saved. */
+static yt2_character *combat_dialogue_opener(yt2_combat *combat)
+{
+    yt2_party *party;
+
+    if (combat == NULL || combat->room == NULL ||
+        combat->room->party == NULL) {
+        return NULL;
+    }
+    party = combat->room->party;
+    if (party->active[0] != 0u && party->active[0] <= YT2_ROSTER_SLOTS) {
+        return &party->roster[party->active[0] - 1u];
+    }
+    return combat_dialogue_speaker(combat);
 }
 
 /* Tail grants (dialogue.c) plus the fn_0ABEC means refresh. */
@@ -7114,6 +7962,138 @@ static int combat_dialogue_picker_confirm(yt2_combat *combat,
     yt2_party *party = combat->room->party;
 
     if (party == NULL || slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return YT2_STATUS_OK;
+    }
+    if (combat->dialogue_picker_itemuse) {
+        /* Potion/scroll target (sub_1B32E): any assigned member, no
+           fit gate; blocked legs buzz and stay in the picker. */
+        yt2_character *target = &party->roster[slot - 1u];
+        const uint8_t *def = NULL;
+        const uint8_t *row = NULL;
+        unsigned int id = combat->dialogue_picker_item;
+        int applied;
+
+        if (combat_item(combat, id, &def, &row) != YT2_STATUS_OK ||
+            def == NULL) {
+            combat->dialogue_picker_open = 0;
+            combat->dialogue_picker_itemuse = 0;
+            return YT2_STATUS_OK;
+        }
+        if (id == 0x20u) {
+            /* fn_1AD22 lockpick: fit member only (unfit repicks),
+               facing-door record, thievery roll (fn_17D2C). */
+            uint16_t words[13];
+            int locked_path = 0;
+            int open_bit = 0;
+            int nx;
+            int ny;
+
+            if ((target->status & 0x1C40u) != 0u) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            combat->dialogue_picker_open = 0;
+            combat->dialogue_picker_itemuse = 0;
+            /* fn_11A11: party cell first, then the facing door. */
+            nx = (int)party->x;
+            ny = (int)party->y;
+            if (!yt2_room_door_record(combat->room, party->x, party->y,
+                                     words, &locked_path, &open_bit)) {
+                combat_facing_neighbor(party, &nx, &ny);
+                if (nx < 0 || ny < 0 ||
+                    !yt2_room_door_record(combat->room, (unsigned int)nx,
+                                          (unsigned int)ny, words,
+                                          &locked_path, &open_bit)) {
+                    combat_sfx(combat, 3u);
+                    if (present != NULL) {
+                        present(context);
+                    }
+                    return YT2_STATUS_OK;
+                }
+            }
+            (void)locked_path;
+            if (open_bit) {
+                chest_set_side_panel(combat, CHEST_TEXT_NOT_LOCKED,
+                                     CHEST_SIDE_PANEL_COLOR, NULL, 0u, NULL,
+                                     0u);
+            } else if ((words[0] & 0x0040u) == 0u) {
+                combat_lock_info(combat, target, words[0], words[1]);
+            } else {
+                int difficulty = (int)(words[1] / 100u);
+                int chance = (int)(5 * ((int)target->level - difficulty)) +
+                             (int)target->current.skills.thievery;
+                unsigned int roll;
+
+                if (chance < 5) {
+                    chance = 5;
+                }
+                roll = yt2_create_rand(&combat->room->rng_seed,
+                                       combat->room->time_word, 100u);
+                if ((int)roll > chance) {
+                    /* Break: SFX 4, THE LOCKPICK BROKE, unit spent. */
+                    static const char *const broke[2] = {
+                        "THE LOCKPICK", "BROKE"};
+
+                    combat_sfx(combat, 4u);
+                    chest_set_side_panel(combat, broke[0],
+                                         CHEST_SIDE_PANEL_COLOR, broke[1],
+                                         CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+                    for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
+                        if (target->pack[i].id == id) {
+                            if (target->pack[i].count > 1u) {
+                                target->pack[i].count--;
+                            } else {
+                                target->pack[i].id = 0u;
+                                target->pack[i].count = 0u;
+                            }
+                            break;
+                        }
+                    }
+                } else {
+                    combat_sfx(combat, 0x2Au);
+                    if ((words[0] & 0x0080u) != 0u) {
+                        chest_set_side_panel(combat, CHEST_TEXT_TRAP,
+                                             CHEST_SIDE_PANEL_COLOR,
+                                             CHEST_TEXT_DEFEATED,
+                                             CHEST_SIDE_PANEL_COLOR, NULL,
+                                             0u);
+                    } else {
+                        chest_set_side_panel(combat, "UNLOCKED",
+                                             CHEST_SIDE_PANEL_COLOR, NULL,
+                                             0u, NULL, 0u);
+                    }
+                    (void)yt2_room_door_unlock(combat->room,
+                                               (unsigned int)nx,
+                                               (unsigned int)ny);
+                    yt2_room_relocate(combat->room);
+                }
+            }
+            combat_dialogue_save_party(combat);
+            if (present != NULL) {
+                present(context);
+            }
+            return YT2_STATUS_OK;
+        }
+        applied = id >= 0x36u && id <= 0x46u
+                      ? yt2_dialogue_scroll_apply(target, row)
+                      : yt2_dialogue_potion_apply(target, id);
+        if (!applied) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+        (void)combat_transfer_consume(combat, id);
+        for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+            combat->quick_access[i].id = party->pool[i].id;
+            combat->quick_access[i].count = party->pool[i].count;
+        }
+        combat->dialogue_picker_open = 0;
+        combat->dialogue_picker_itemuse = 0;
+        combat_dialogue_save_party(combat);
+        yt2_room_paint_portraits(party, combat->pictures, combat->surface);
+        pack_paint_member(combat, combat->dialogue_picker_pack_member);
+        if (present != NULL) {
+            present(context);
+        }
         return YT2_STATUS_OK;
     }
     if ((party->roster[slot - 1u].status & 0x1C40u) != 0u) {
@@ -10219,6 +11199,21 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
         }
         if (ascii == 0x1Bu && combat->chest_cursor != 0u) {
             combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+        if (ascii == ' ' && combat->dialogue_pack_mode != 0u &&
+            combat->chest_carried != 0u) {
+            /* SPACEBAR sell/enhance/repair (loc_08C97 modes). */
+            return combat_pack_spacebar(combat, present, context);
+        }
+        if (ascii == 'M' &&
+            (room->party->explore_flags & 0x0200u) != 0u) {
+            /* loc_08C5A: mapping tier >= 0x3C (mean bit 0x200)
+               synthesizes item 30 (the map) through the loc_08A7A
+               divert; below the tier the key re-polls. */
+            combat_pack_use_dispatch(combat, combat->pack_current, 30u,
+                                     present, context);
+            return YT2_STATUS_OK;
         }
         return YT2_STATUS_OK;
     }
@@ -10513,7 +11508,8 @@ static int combat_formal_click(yt2_combat *combat, int x, int y, int right,
     }
     hit = chest_hit(formal_regions, 6u, x, y);
     if (hit == 1u) {
-        return YT2_STATUS_OK;
+        /* Viewport: fn_0A444 no-cursor ret + fn_135B2 engaged repaint. */
+        return yt2_combat_repaint(combat, present, context);
     }
     if (hit == 2u) {
         unsigned int cell = chest_hit(quick_access_cells, 9u, x, y);
@@ -10683,6 +11679,10 @@ static int chest_explore_click(yt2_combat *combat, int x, int y, int right,
         if (hit == 6u && yt2_room_portrait_hit(x, y, &member)) {
             return combat_pack_open(combat, member, present, context);
         }
+        if (hit == 2u) {
+            /* Quick-access right-click use (fn_1789B). */
+            return combat_quick_right(combat, x, y, 0, present, context);
+        }
         if (hit != 1u) {
             return YT2_STATUS_ERROR;
         }
@@ -10846,11 +11846,11 @@ static int chest_explore_click(yt2_combat *combat, int x, int y, int right,
 /*
  * Cursor-spell click resolution (fn_0A444): a left click checks
  * drop validity (fn_15A56) and opens the dialog-4 confirm; YES
- * places the created item into the caster's pack (B1 stages it
- * through the carried-cursor/materialize path; the pack-slot
- * choice is approximated to stack-or-first-empty, documented),
- * NO keeps the cursor armed.  Right-click disarms (B2 deviation;
- * B1 has no dedicated cancel on this path).
+ * places the created item into the clicked pack cell (fn_1672C
+ * verb), chest loot cell (loc_07270 store), or — off-slot — the
+ * caster's pack stack-or-first-empty.  NO keeps the cursor
+ * armed.  Right-click disarms (B2 deviation; B1 has no dedicated
+ * cancel on this path).
  */
 static int combat_cursor_click(yt2_combat *combat, int x, int y, int right,
                                yt2_room_present_fn present, void *context)
@@ -10873,7 +11873,48 @@ static int combat_cursor_click(yt2_combat *combat, int x, int y, int right,
                 combat->cast_last_caster <= YT2_ROSTER_SLOTS) {
                 caster = &party->roster[combat->cast_last_caster - 1u];
             }
-            if (caster != NULL) {
+            if (combat->cast_cursor_target_kind == 1) {
+                /* Pack cell: stage as carried, run the pack verb. */
+                const uint8_t *def = NULL;
+                const uint8_t *row = NULL;
+                unsigned int count = combat->cast_cursor_word != 0u
+                                         ? combat->cast_cursor_word
+                                         : 1u;
+
+                if (combat_item(combat, combat->cast_cursor_value, &def,
+                                &row) == YT2_STATUS_OK && def != NULL) {
+                    combat->chest_carried = combat->cast_cursor_value;
+                    combat->chest_carried_count = count;
+                    combat->chest_cursor = chest_def_icon(def);
+                    combat->chest_carried_weight = chest_def_weight(def);
+                    placed = pack_pane_click(
+                        combat, combat->cast_cursor_target_member,
+                        combat->cast_cursor_x, combat->cast_cursor_y);
+                    if (!placed) {
+                        combat->chest_carried = 0u;
+                        combat->chest_carried_count = 0u;
+                        combat->chest_cursor = 0u;
+                        combat->chest_carried_weight = 0u;
+                    }
+                }
+            } else if (combat->cast_cursor_target_kind == 2) {
+                /* Chest loot cell: store into the staging slot. */
+                yt2_chest_slot *slot =
+                    &combat->chest_staging[combat->cast_cursor_target_cell -
+                                           1u];
+                unsigned int count = combat->cast_cursor_word != 0u
+                                         ? combat->cast_cursor_word
+                                         : 1u;
+
+                if (slot->id == 0u) {
+                    slot->id = combat->cast_cursor_value;
+                    slot->count = count;
+                    placed = 1;
+                } else if (slot->id == combat->cast_cursor_value) {
+                    slot->count = (uint16_t)(slot->count + count);
+                    placed = 1;
+                }
+            } else if (caster != NULL) {
                 placed = yt2_dialogue_pack_add(
                     caster, combat->cast_cursor_value,
                     combat->cast_cursor_word != 0u
@@ -10881,6 +11922,8 @@ static int combat_cursor_click(yt2_combat *combat, int x, int y, int right,
                         : 1u);
             }
             if (placed) {
+                /* No keyring accrual on placement (B1 accrues only
+                   on socketing into item 47, fn_1C09C). */
                 combat->cast_cursor_armed = 0;
                 combat->cast_cursor_confirm = 0;
                 combat->cast_cursor_value = 0u;
@@ -10904,6 +11947,36 @@ static int combat_cursor_click(yt2_combat *combat, int x, int y, int right,
             !yt2_dialogue_cursor_valid(def)) {
             combat_sfx(combat, 3u);
             return yt2_combat_repaint(combat, present, context);
+        }
+    }
+    /* Placement target from the click (B1 fn_1672C pack verb /
+       chest slot store at loc_07270; viewport falls back to the
+       caster pack). */
+    combat->cast_cursor_target_kind = 0;
+    combat->cast_cursor_target_member = 0u;
+    combat->cast_cursor_target_cell = 0u;
+    combat->cast_cursor_x = x;
+    combat->cast_cursor_y = y;
+    if (combat->pack_open != 0u) {
+        unsigned int pane = chest_hit(pack_panes, 4u, x, y);
+
+        if (pane >= 1u && pane <= 4u &&
+            (combat->pack_open & (0x4000u >> (pane - 1u))) != 0u &&
+            party->assigned[pane - 1u] != 0u) {
+            unsigned int cell = yt2_paperdoll_hit(
+                pack_origins[pane - 1u][0], pack_origins[pane - 1u][1], x, y);
+
+            if (cell != 0u && cell != 9u) {
+                combat->cast_cursor_target_kind = 1;
+                combat->cast_cursor_target_member = pane;
+            }
+        }
+    } else if (combat->chest_open) {
+        unsigned int cell = chest_hit(chest_loot_cells, 8u, x, y);
+
+        if (cell != 0u) {
+            combat->cast_cursor_target_kind = 2;
+            combat->cast_cursor_target_cell = cell;
         }
     }
     combat->cast_cursor_confirm = 1;
@@ -10989,6 +12062,10 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
         }
         if (hit == 6u && yt2_room_portrait_hit(x, y, &member)) {
             return combat_pack_open(combat, member, present, context);
+        }
+        if (hit == 2u) {
+            /* Quick-access right-click use (loc_0760F). */
+            return combat_quick_right(combat, x, y, 1, present, context);
         }
         return YT2_STATUS_OK;
     }
