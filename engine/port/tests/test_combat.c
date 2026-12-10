@@ -3822,6 +3822,83 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Hourglass (fn_18709): explore receipt paints, formal buzzes. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        unsigned int sfx0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->scene = 13u * 60u + 5u;
+        party->day = 17u;
+        party->month = 6u;
+        party->year = 519u;
+        party->pool[0].id = 7u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 7u;
+        fix.combat.quick_access[0].count = 1u;
+        /* Quick-usable gate needs def&0x100 or weapon arms; the
+           hourglass fires from the T key instead. */
+        CHECK(yt2_combat_key(&fix.combat, 'T', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        {
+            int found = 0;
+
+            for (unsigned int r = 0u; r < 12u && !found; r++) {
+                for (unsigned int c = 0u; c < 72u; c++) {
+                    if (fix.combat.surface->pixels
+                            [(96u + r) * fix.combat.surface->stride +
+                             240u + c] == 0x0Fu) {
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+            CHECK(found);
+        }
+        {
+            /* Date line is MM/DD/YYYY (v_94ED then v_94EB): the
+               (240,102) row must match "06/17/0519" pixel-equal. */
+            yt2_surface expect;
+            unsigned int diff = 0u;
+
+            CHECK(yt2_surface_init(&expect, 320u, 200u) == YT2_STATUS_OK);
+            yt2_text_draw(&expect, 240, 102, "06/17/0519", 0x0Fu);
+            for (unsigned int r = 0u; r < 6u; r++) {
+                for (unsigned int c = 0u; c < 60u; c++) {
+                    uint8_t got = fix.combat.surface->pixels
+                        [(102u + r) * fix.combat.surface->stride +
+                         240u + c];
+                    uint8_t want = expect.pixels
+                        [(102u + r) * expect.stride + 240u + c];
+
+                    /* Transparent text: compare glyph masks, not
+                       the different panel backgrounds. */
+                    if (((got == 0x0Fu) != (want == 0x0Fu))) {
+                        diff++;
+                    }
+                }
+            }
+            CHECK(diff == 0u);
+            yt2_surface_free(&expect);
+        }
+        CHECK(party->pool[0].id == 7u);
+        sfx0 = yt2_combat_sfx_count(&fix.combat);
+        fix.room.f5064 |= 0x1000u;
+        /* Formal keyboard 'T' repolls silently (loc_06552); the
+           loc_19C34 buzz is the item-use path only. */
+        CHECK(yt2_combat_key(&fix.combat, 'T', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(yt2_combat_sfx_count(&fix.combat) == sfx0);
+        test_formal_free(&fix);
+    }
+
     /* flags3 solver tail (loc_1D527): HOLY RAIN (f3&4, w84 80 ->
        -48), TREMOR (f3&2, w84 290 -> -174) and TURBULENT
        ATMOSPHERE (f3&1, w84 450 -> -270) all land on the engaged

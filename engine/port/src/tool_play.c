@@ -1891,8 +1891,7 @@ static void session_key(play_state *state, const yt2_input_event *event,
                (v_5110==0), as does the skill-fail path
                (sub_125C7 draws offscreen and restores
                unpresented). M/W open the WaitKey modal; K/T run
-               their item UIs (fn_02262/fn_18709 shapes unmapped,
-               and unreachable: no reachable save holds them). */
+               their item UIs through combat_key. */
             unsigned int map = ascii == 'M' ? 30u : ascii == 'W' ? 31u :
                                ascii == 'K' ? 47u : 7u;
             unsigned int flags = state->room.party->explore_flags;
@@ -1921,7 +1920,11 @@ static void session_key(play_state *state, const yt2_input_event *event,
                 return;
             }
             if (ascii == 'K' || ascii == 'T') {
-                explore_present(state);
+                /* Keyring/hourglass item UIs (fn_19B42 entries). */
+                if (yt2_combat_key(&state->combat, ascii, explore_present,
+                                   state) == YT2_STATUS_OK) {
+                    explore_flush_save(state);
+                }
                 session_drain_sfx(state);
                 return;
             }

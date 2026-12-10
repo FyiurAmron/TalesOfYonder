@@ -6229,6 +6229,41 @@ static void combat_weapon_use(yt2_combat *combat, unsigned int id,
     }
 }
 
+/* fn_18709 hourglass receipt (sub_186B6 clock split): time and
+   date lines over the wiped side panel. */
+static void combat_hourglass(yt2_combat *combat,
+                             yt2_room_present_fn present, void *context)
+{
+    yt2_party *party = combat->room->party;
+    unsigned int scene = party->scene;
+    unsigned int hour;
+    unsigned int minute;
+    const char *ampm = scene > 0x2CFu ? "PM" : "AM";
+    char line[32];
+
+    chest_side_panel_clear(combat, 1);
+    combat->room->f505e |= 0x100u;
+    if (scene <= 59u) {
+        hour = 12u;
+        minute = scene;
+    } else if (scene <= 0x30Bu) {
+        hour = scene / 60u;
+        minute = scene % 60u;
+    } else {
+        hour = scene / 60u - 12u;
+        minute = scene % 60u;
+    }
+    snprintf(line, sizeof(line), "%02u:%02u %s", hour, minute, ampm);
+    yt2_text_draw(combat->surface, 240, 96, line, 0x0Fu);
+    /* fn_18709 prints v_94ED (month) then v_94EB (day): MM/DD. */
+    snprintf(line, sizeof(line), "%02u/%02u/%04u", party->month,
+             party->day, party->year);
+    yt2_text_draw(combat->surface, 240, 102, line, 0x0Fu);
+    if (present != NULL) {
+        present(context);
+    }
+}
+
 /* fn_1DC94 spell item entry: name paint, record load, dialog-32
    USE/LEARN choice on row&0x200. */
 static void combat_spell_item_use(yt2_combat *combat,
@@ -6471,6 +6506,19 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         if (present != NULL) {
             present(context);
         }
+        return;
+    }
+    if (id == 7u) {
+        /* Hourglass (fn_18709): formal buzzes, explore shows the
+           clock receipt (loc_19C1A). */
+        if ((combat->room->f5064 & 0x1000u) != 0u) {
+            combat_sfx(combat, 3u);
+            if (present != NULL) {
+                present(context);
+            }
+            return;
+        }
+        combat_hourglass(combat, present, context);
         return;
     }
     if (row != NULL &&
@@ -12890,6 +12938,10 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
             /* Cast UI (loc_0687D). */
             return combat_cast_open(combat, present, context);
         }
+        /* 'T' in formal is a non-verb: loc_06552 repolls silently
+           (the loc_19C34 buzz belongs to the fn_19B42 item-use
+           path, not the keyboard dispatch).  It falls through to
+           combat_formal_key like other non-verbs. */
         combat_formal_key(combat, ascii, present, context);
         if (combat->queue_count == 0u &&
             (room->f5064 & 0x1000u) != 0u) {
@@ -12918,6 +12970,20 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
         combat_finish_award(combat);
         status = yt2_combat_repaint(combat, present, context);
     } else if (ascii == 'A') {
+        return YT2_STATUS_OK;
+    } else if (ascii == 'T') {
+        /* Hourglass key (tbl dispatch): formal buzz, else receipt. */
+        if (combat->chest_open || combat->chest_prompt) {
+            return YT2_STATUS_OK;
+        }
+        combat_item_use(combat, 1u, 7u, present, context);
+        return YT2_STATUS_OK;
+    } else if (ascii == 'K') {
+        /* Keyring key (tbl dispatch): item 47 through fn_19B42. */
+        if (combat->chest_open || combat->chest_prompt) {
+            return YT2_STATUS_OK;
+        }
+        combat_item_use(combat, 1u, 0x2Fu, present, context);
         return YT2_STATUS_OK;
     } else if (ascii == 'C') {
         if (combat->chest_open || combat->chest_prompt) {

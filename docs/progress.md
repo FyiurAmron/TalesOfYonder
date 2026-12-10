@@ -4810,6 +4810,13 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: `yt2p-tests: OK`, `port-combat: OK`.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 hourglass (fn_18709) + T/K keys: explore
+  receipt (clock split per sub_186B6, date line), formal buzz,
+  T key routed through combat_key instead of the present-only
+  stub, K key routed to the keyring item entry.
+  - Gates: `yt2p-tests: OK`, `port-combat: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.
