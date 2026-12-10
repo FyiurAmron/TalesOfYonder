@@ -3525,6 +3525,42 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Lore (fn_1BBF0): Paundor's diary (635 -> record 1 @
+       0x15211C, family 0x4000) opens at 78 lines and pages. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->pool[0].id = 635u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 635u;
+        fix.combat.quick_access[0].count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.lore_open);
+        CHECK(fix.combat.lore_off == 0x15211Cu);
+        CHECK(fix.combat.lore_lines == 78u);
+        /* loc_1BC40 writes the backdrop origin unconditionally. */
+        CHECK(fix.combat.lore_pic_x == 15u);
+        CHECK(fix.combat.lore_pic_y == 23u);
+        CHECK(yt2_combat_key(&fix.combat, 'x', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.lore_pos == 26u);
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 1,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.lore_open);
+        test_formal_free(&fix);
+    }
+
     /* flags3 solver tail (loc_1D527): HOLY RAIN (f3&4, w84 80 ->
        -48), TREMOR (f3&2, w84 290 -> -174) and TURBULENT
        ATMOSPHERE (f3&1, w84 450 -> -270) all land on the engaged

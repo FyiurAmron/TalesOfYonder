@@ -4780,6 +4780,16 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: `yt2p-tests: OK`, `port-combat/cancel: OK`.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 lore pager (fn_1BBF0): all four families
+  (0x4000/0x2000/0x1000/0x0800) via exact DGROUP seek replication
+  (D135h region ported to lore_tables.c), translator pick for
+  alien rows, tier word painting, backdrop pics 7-10, page
+  advance/ESC-close. Picker portrait clicks now confirm
+  directly (dialogue-picker click dispatch was dialogue-only).
+  Live-verified: Paundor's Journal opens and pages in B2.
+  - Gates: `yt2p-tests: OK`, `port-combat: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

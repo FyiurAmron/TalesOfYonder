@@ -1,6 +1,4 @@
 #include "yt2/combat.h"
-static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
-                                    unsigned int id, int plus, int statleg);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +9,7 @@ static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
 #include "yt2/create.h"
 #include "yt2/cursor.h"
 #include "yt2/item_detail.h"
+#include "yt2/lore_tables.h"
 #include "yt2/mapview.h"
 #include "yt2/text.h"
 
@@ -160,6 +159,10 @@ static int combat_cast_execute_record(yt2_combat *combat,
                                       yt2_character *caster, int target,
                                       yt2_room_present_fn present,
                                       void *context, int deduct);
+static void combat_lore_paint(yt2_combat *combat);
+static void combat_item_name_side_panel(yt2_combat *combat, unsigned int id);
+static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
+                                    unsigned int id, int plus, int statleg);
 static void combat_apply_damage(yt2_combat *combat,
                                 yt2_room_present_fn present, void *context);
 static void combat_check_wipe(yt2_combat *combat,
@@ -298,6 +301,20 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->picker_spell_caster = 0u;
     combat->picker_learn_spell_id = 0u;
     combat->picker_learn_item_id = 0u;
+    combat->picker_lore_record_id = 0u;
+    combat->picker_lore_row_word2 = 0u;
+    combat->lore_open = 0;
+    combat->lore_off = 0u;
+    combat->lore_avail = 0u;
+    combat->lore_lines = 0u;
+    combat->lore_pos = 0u;
+    combat->lore_shadow = 0;
+    combat->lore_per_col = 13u;
+    combat->lore_per_page = 26u;
+    combat->lore_zeros = 5u;
+    combat->lore_bank = 1u;
+    combat->lore_pic = 7u;
+    combat->lore_col_count = 0u;
     combat->scout_active = 0;
     combat->scout_x = 0u;
     combat->scout_y = 0u;
@@ -3454,6 +3471,10 @@ static int combat_repaint_impl(yt2_combat *combat,
            them whole like the idle stale path does. */
         yt2_combat_sheet_retain(combat);
     }
+    if (combat->lore_open) {
+        /* Lore backdrop/text paint last, over any held panes. */
+        combat_lore_paint(combat);
+    }
     if (present != NULL) {
         present(context);
     }
@@ -5683,6 +5704,393 @@ static void combat_spell_cast_tail(yt2_combat *combat,
     combat_dialogue_save_party(combat);
 }
 
+/* ---- lore pager (fn_1BBF0 familes) ---- */
+
+static uint16_t lore_region_u16(unsigned int va)
+{
+    unsigned int at = va - 0xD135u;
+
+    if (at + 1u >= yt2_lore_region_size) {
+        return 0u;
+    }
+    return (uint16_t)(yt2_lore_region[at] |
+                      ((uint16_t)yt2_lore_region[at + 1u] << 8));
+}
+
+static uint32_t lore_region_u32(unsigned int va)
+{
+    return (uint32_t)lore_region_u16(va) |
+           ((uint32_t)lore_region_u16(va + 2u) << 16);
+}
+
+static void lore_seek(unsigned int family, unsigned int record_id,
+                      uint32_t *off, uint16_t *size)
+{
+    unsigned int off_base;
+    unsigned int size_base;
+
+    *off = 0u;
+    *size = 0u;
+    if (record_id == 0u) {
+        return;
+    }
+    switch (family) {
+    case 0u:
+        off_base = 0xD135u;
+        size_base = 0xD14Du;
+        break;
+    case 1u:
+        off_base = 0xD15Fu;
+        size_base = 0xD1C7u;
+        break;
+    case 2u:
+        off_base = 0xD159u;
+        size_base = 0xD15Du;
+        break;
+    default:
+        off_base = 0xD1FBu;
+        size_base = 0xD1FFu;
+        break;
+    }
+    *off = lore_region_u32(off_base + (record_id - 1u) * 4u);
+    *size = lore_region_u16(size_base + (record_id - 1u) * 2u);
+}
+
+/* sub_1BF6E tier thresholds by row bits 8/4/2 (faces 1/3/2). */
+static void combat_lore_tier(yt2_combat *combat, uint16_t row_word2,
+                             const yt2_character *translator)
+{
+    unsigned int t1;
+    unsigned int t2;
+    unsigned int t3;
+    unsigned int t4;
+    unsigned int ling;
+
+    if ((row_word2 & 8u) != 0u) {
+        combat->lore_bank = 1u;
+        t1 = 0x41u;
+        t2 = 0x46u;
+        t3 = 0x4Bu;
+        t4 = 0x50u;
+    } else if ((row_word2 & 4u) != 0u) {
+        combat->lore_bank = 3u;
+        t1 = 0x4Bu;
+        t2 = 0x50u;
+        t3 = 0x55u;
+        t4 = 0x5Au;
+    } else if ((row_word2 & 2u) != 0u) {
+        combat->lore_bank = 2u;
+        t1 = 0x55u;
+        t2 = 0x5Au;
+        t3 = 0x5Fu;
+        t4 = 0x69u;
+    } else {
+        combat->lore_bank = 0u;
+        combat->lore_zeros = 5u;
+        return;
+    }
+    ling = translator != NULL ? translator->current.skills.linguistics : 0u;
+    combat->lore_zeros = ling < t1 ? 0u
+                         : ling < t2 ? 1u
+                         : ling < t3 ? 2u
+                         : ling < t4 ? 4u
+                                     : 5u;
+}
+
+static int combat_lore_open(yt2_combat *combat, unsigned int record_id,
+                            uint16_t row_word2,
+                            const yt2_character *translator)
+{
+    unsigned int family;
+    unsigned int stride_div;
+    unsigned int per_col;
+    uint32_t off;
+    uint16_t size;
+    unsigned int avail;
+    unsigned int count = 0u;
+
+    combat->lore_shadow = 0;
+    if ((row_word2 & 0x4000u) != 0u) {
+        family = 0u;
+        stride_div = 16u;
+        combat->lore_cols[0][0] = 26u;
+        combat->lore_cols[0][1] = 33u;
+        combat->lore_cols[0][2] = 0x39u;
+        combat->lore_cols[1][0] = 124u;
+        combat->lore_cols[1][1] = 33u;
+        combat->lore_cols[1][2] = 0x39u;
+        combat->lore_col_count = 2u;
+        per_col = 13u;
+        combat->lore_pic = 7u;
+        /* B1 writes the backdrop origin unconditionally at
+           loc_1BC40 ([v_0B22]=0Fh, [v_0B24]=17h): (15,23) on every
+           entry path and family, not the text origin (26,33). */
+        combat->lore_pic_x = 15u;
+        combat->lore_pic_y = 23u;
+    } else if ((row_word2 & 0x2000u) != 0u) {
+        family = 1u;
+        stride_div = 22u;
+        combat->lore_cols[0][0] = 57u;
+        combat->lore_cols[0][1] = 43u;
+        combat->lore_cols[0][2] = 0x46u;
+        combat->lore_col_count = 1u;
+        per_col = 11u;
+        combat->lore_pic = 8u;
+        combat->lore_pic_x = 15u;
+        combat->lore_pic_y = 23u;
+    } else if ((row_word2 & 0x1000u) != 0u) {
+        family = 2u;
+        stride_div = 23u;
+        combat->lore_cols[0][0] = 54u;
+        combat->lore_cols[0][1] = 28u;
+        combat->lore_cols[0][2] = 6u;
+        combat->lore_col_count = 1u;
+        per_col = 16u;
+        combat->lore_pic = 9u;
+        combat->lore_pic_x = 15u;
+        combat->lore_pic_y = 23u;
+    } else if ((row_word2 & 0x0800u) != 0u) {
+        family = 3u;
+        stride_div = 23u;
+        combat->lore_cols[0][0] = 54u;
+        combat->lore_cols[0][1] = 28u;
+        combat->lore_cols[0][2] = 4u;
+        combat->lore_cols[1][0] = 55u;
+        combat->lore_cols[1][1] = 29u;
+        combat->lore_cols[1][2] = 0x0Bu;
+        combat->lore_col_count = 2u;
+        per_col = 16u;
+        combat->lore_shadow = 1;
+        combat->lore_pic = 10u;
+        combat->lore_pic_x = 15u;
+        combat->lore_pic_y = 23u;
+    } else {
+        return 0;
+    }
+    lore_seek(family, record_id, &off, &size);
+    avail = 0u;
+    if (off < combat->world->size) {
+        avail = combat->world->size - off;
+        if (avail > size) {
+            avail = size;
+        }
+    }
+    for (unsigned int at = 0u; at < avail;) {
+        unsigned int len = 0u;
+
+        while (at + len < avail &&
+               combat->world->bytes[off + at + len] != 0u) {
+            len++;
+        }
+        count++;
+        at += len + 1u;
+    }
+    combat->lore_off = off;
+    combat->lore_avail = avail;
+    combat->lore_lines = size / stride_div;
+    if (combat->lore_lines > count) {
+        combat->lore_lines = count;
+    }
+    if (combat->lore_lines == 0u) {
+        combat->lore_lines = count;
+    }
+    combat->lore_pos = 0u;
+    combat->lore_per_col = per_col;
+    combat->lore_per_page = per_col * (combat->lore_shadow ? 1u
+                                                           : combat->lore_col_count);
+    combat_lore_tier(combat, row_word2, translator);
+    combat->lore_open = 1;
+    return 1;
+}
+
+static void combat_lore_use(yt2_combat *combat, unsigned int pack_member,
+                            unsigned int id, const uint8_t *row,
+                            yt2_room_present_fn present, void *context)
+{
+    uint16_t row_word2 = combat_read16(row + 2);
+    unsigned int record_id = combat_read16(row + 4);
+
+    /* B1 calls fn_19B42 from inside the pack loop (loc_08A7A) with
+       the pack still open: fn_1BBF0 paints the spread over the pack
+       panes, and the loop resumes under them on close (the pack
+       frame is restored). The backdrop origin is the constant
+       (15,23) written at loc_1BC40. Rows whose word0 bit 8/0x10 is
+       set already closed the pack in pack_use_dispatch, like B1's
+       loc_08ACE/loc_08ABE branches. */
+    if ((row_word2 & 0x0Eu) != 0u) {
+        int saved = yt2_dialogue_translator_saved(combat->room->party);
+
+        if (saved < 0) {
+            combat_sfx(combat, 3u);
+        }
+        if (saved <= 0) {
+            combat->dialogue_picker_open = 1;
+            combat->dialogue_picker_translate = 1;
+            combat->dialogue_picker_itemuse = 1;
+            combat->dialogue_picker_item = id;
+            combat->dialogue_picker_pack_member = pack_member;
+            combat->picker_lore_record_id = record_id;
+            combat->picker_lore_row_word2 = row_word2;
+            /* fn_0A834 paints the dialog-11 prompt over the
+               current frame (fn_06F86 wipe first) before polling;
+               a bare present would leave the pack frame up, and a
+               full repaint would repaint the chapter logo. */
+            chest_side_panel_clear(combat, 1u);
+            yt2_text_draw(combat->surface, 240, 96, "WHO WILL", 0x8Au);
+            yt2_text_draw(combat->surface, 240, 102, "TRANSLATE?",
+                          0x8Au);
+            if (present != NULL) {
+                present(context);
+            }
+            return;
+        }
+        if (combat_lore_open(combat, record_id, row_word2,
+                             &combat->room->party->roster[saved - 1])) {
+            (void)yt2_combat_repaint(combat, present, context);
+        }
+        return;
+    }
+    {
+        int saved = yt2_dialogue_translator_saved(combat->room->party);
+        const yt2_character *translator =
+            saved > 0 ? &combat->room->party->roster[saved - 1] : NULL;
+
+        if (combat_lore_open(combat, record_id, row_word2, translator)) {
+            (void)yt2_combat_repaint(combat, present, context);
+        }
+    }
+}
+
+static void combat_lore_paint(yt2_combat *combat)
+{
+    const yt2_picture_group *group;
+    const uint8_t *pic;
+
+    if (!combat->lore_open) {
+        return;
+    }
+    group = yt2_pictures_group(combat->pictures, 1u);
+    pic = yt2_picture_data(combat->pictures, 1u, combat->lore_pic);
+    if (group != NULL && pic != NULL) {
+        yt2_surface_blit_transparent(combat->surface,
+                                     (int)combat->lore_pic_x,
+                                     (int)combat->lore_pic_y, pic,
+                                     group->width, group->height, 0xFFu);
+    }
+    for (unsigned int pass = 0u;
+         pass < (combat->lore_shadow ? 2u : combat->lore_col_count);
+         pass++) {
+        unsigned int col = combat->lore_shadow ? (pass == 0u ? 0u : 1u) : pass;
+
+        if (!combat->lore_shadow && pass >= combat->lore_col_count) {
+            break;
+        }
+        {
+            uint16_t x0 = combat->lore_cols[col][0];
+            uint16_t y0 = combat->lore_cols[col][1];
+            uint8_t color = (uint8_t)combat->lore_cols[col][2];
+            unsigned int first = combat->lore_pos +
+                                 (combat->lore_shadow
+                                      ? 0u
+                                      : col * combat->lore_per_col);
+            unsigned int count = 0u;
+            unsigned int at = 0u;
+            unsigned int word_index = 0u;
+
+            if (first >= combat->lore_lines) {
+                continue;
+            }
+            count = combat->lore_per_col;
+            if (count > combat->lore_lines - first) {
+                count = combat->lore_lines - first;
+            }
+            /* Skip to the first line of this column. */
+            for (unsigned int skip = 0u; skip < first && at < combat->lore_avail;
+                 skip++) {
+                while (at < combat->lore_avail &&
+                       combat->world->bytes[combat->lore_off + at] != 0u) {
+                    at++;
+                }
+                at++;
+            }
+            for (unsigned int line = 0u; line < count; line++) {
+                unsigned int len = 0u;
+                unsigned int pos = 0u;
+                unsigned int line_words = 0u;
+                int x = (int)x0;
+                int y = (int)y0 + (int)line * (int)YT2_TEXT_GLYPH_HEIGHT;
+
+                while (at + len < combat->lore_avail &&
+                       combat->world->bytes[combat->lore_off + at + len] != 0u) {
+                    len++;
+                }
+                while (pos < len) {
+                    char word[64];
+                    unsigned int wlen = 0u;
+                    unsigned int bank;
+
+                    if (combat->world->bytes[combat->lore_off + at + pos] ==
+                        ' ') {
+                        x += (int)YT2_TEXT_GLYPH_WIDTH;
+                        pos++;
+                        continue;
+                    }
+                    while (pos + wlen < len &&
+                           combat->world->bytes[combat->lore_off + at + pos +
+                                                wlen] != ' ' &&
+                           wlen < sizeof(word) - 1u) {
+                        word[wlen] =
+                            (char)combat->world->bytes[combat->lore_off + at +
+                                                      pos + wlen];
+                        wlen++;
+                    }
+                    word[wlen] = '\0';
+                    bank = (word_index % 5u) < combat->lore_zeros
+                               ? 0u
+                               : combat->lore_bank;
+                    yt2_text_draw_bank(combat->surface, x, y, word, color,
+                                       bank);
+                    x += (int)yt2_text_width(word);
+                    word_index++;
+                    line_words++;
+                    pos += wlen;
+                    while (pos < len &&
+                           combat->world->bytes[combat->lore_off + at + pos] ==
+                               ' ' &&
+                           wlen == 0u) {
+                        break;
+                    }
+                }
+                /* fn_19010/sub_1912E: a blank line (empty or all
+                   spaces) still consumes one word-pattern slot. */
+                if (line_words == 0u) {
+                    word_index++;
+                }
+                at += len + 1u;
+            }
+        }
+    }
+}
+
+static int combat_lore_advance(yt2_combat *combat, int esc,
+                               yt2_room_present_fn present, void *context)
+{
+    if (esc || combat->lore_pos + combat->lore_per_page >=
+                   combat->lore_lines) {
+        combat->lore_open = 0;
+        if (combat->pack_open != 0u) {
+            for (unsigned int i = 1u; i <= 4u; i++) {
+                if ((combat->pack_open & (0x4000u >> (i - 1u))) != 0u) {
+                    pack_paint_member(combat, i);
+                }
+            }
+        }
+        return yt2_combat_repaint(combat, present, context);
+    }
+    combat->lore_pos += combat->lore_per_page;
+    return yt2_combat_repaint(combat, present, context);
+}
+
 /* fn_1DC94 spell item entry: name paint, record load, dialog-32
    USE/LEARN choice on row&0x200. */
 static void combat_spell_item_use(yt2_combat *combat,
@@ -5913,11 +6321,14 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         }
         return;
     }
-    /* Weapon-use (fn_1C64A) and lore (fn_1BBF0) gates sit here in
-       B1's order; they follow. */
+    /* Weapon-use (fn_1C64A) gate sits here in B1's order. */
     if (row != NULL && (combat_read16(row + 2) & 0x600u) != 0u) {
         combat_spell_item_use(combat, pack_member, id, row, present,
                               context);
+        return;
+    }
+    if (row != NULL && (combat_read16(row + 2) & 0x7800u) != 0u) {
+        combat_lore_use(combat, pack_member, id, row, present, context);
         return;
     }
     if (row != NULL && (combat_read16(row) & 4u) != 0u) {
@@ -8575,6 +8986,27 @@ static int combat_dialogue_picker_confirm(yt2_combat *combat,
             def == NULL) {
             combat->dialogue_picker_open = 0;
             combat->dialogue_picker_itemuse = 0;
+            return YT2_STATUS_OK;
+        }
+        if (combat->picker_lore_record_id != 0u) {
+            unsigned int record_id;
+            uint16_t lore_row;
+
+            if ((target->status & 0x1C40u) != 0u) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            record_id = combat->picker_lore_record_id;
+            lore_row = combat->picker_lore_row_word2;
+            combat->picker_lore_record_id = 0u;
+            party->active[3] = (uint16_t)slot;
+            combat->dialogue_picker_open = 0;
+            combat->dialogue_picker_translate = 0;
+            combat->dialogue_picker_itemuse = 0;
+            combat->dialogue_pending_npc = 0u;
+            if (combat_lore_open(combat, record_id, lore_row, target)) {
+                (void)yt2_combat_repaint(combat, present, context);
+            }
             return YT2_STATUS_OK;
         }
         if (id == 0x20u) {
@@ -12010,6 +12442,10 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
     if (combat->spell_choice_open) {
         return combat_spell_choice_key(combat, ascii, present, context);
     }
+    if (combat->lore_open) {
+        return combat_lore_advance(combat, ascii == 0x1Bu, present,
+                                   context);
+    }
     if (combat->sheet_open != 0u) {
         /* The sheet owns input (B1's loc_096C0 loop); ESC and C
            close, everything else re-polls. */
@@ -12968,6 +13404,9 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
     if (combat->spell_choice_open) {
         return combat_spell_choice_click(combat, x, y, right, present,
                                          context);
+    }
+    if (combat->lore_open) {
+        return combat_lore_advance(combat, right, present, context);
     }
     if (combat->dialogue_picker_open) {
         unsigned int hit = chest_hit(chest_portraits, 4u, x, y);

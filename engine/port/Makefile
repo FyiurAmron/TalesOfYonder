@@ -16,7 +16,7 @@ LIB_SOURCES := src/boot.c src/ingamemenu.c src/catalog.c src/classes.c \
                src/clock.c src/combat.c src/dialogue.c src/paperdoll.c src/sheet_art.c \
                src/cluebook.c src/create.c src/cursor.c src/file.c src/intro.c \
                src/items.c \
-               src/lists.c src/mapview.c src/titlemenu.c src/monster_detail.c \
+               src/lists.c src/lore_tables.c src/mapview.c src/titlemenu.c src/monster_detail.c \
                src/monsters.c src/palette.c src/pcx.c \
                src/party.c src/pictures.c src/present.c src/protocol.c \
                src/room.c \

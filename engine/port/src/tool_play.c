@@ -1613,6 +1613,20 @@ static void session_key(play_state *state, const yt2_input_event *event,
         return;
     }
     if (state->session_mode == 3) {
+        /* The fn_WaitKey inside fn_1BBF0 / sub_1B869 owns input:
+           any key turns the lore page or restores the scout
+           viewpoint, whatever the pack loop or the main dispatch
+           would otherwise swallow (ESC included). */
+        if (state->have_combat &&
+            (state->combat.lore_open || state->combat.scout_active)) {
+            if (yt2_combat_key(&state->combat, session_ascii(event),
+                               explore_present,
+                               state) == YT2_STATUS_OK) {
+                explore_flush_save(state);
+            }
+            session_drain_sfx(state);
+            return;
+        }
         /* Main-loop dispatch (tbl_KeyDispatch/tbl_ScanDispatch): arrows
            move, D opens the in-game menu, R opens the game menu (unported),
            everything else is silent (loc_00817 ignores ESC/Q/junk). */
@@ -2586,6 +2600,8 @@ static int run_session(play_state *state, yt2_folder_out *out,
                   state->combat.transport_info_open ||
                   state->combat.password_target_open ||
                   state->combat.transfer_open ||
+                  state->combat.lore_open ||
+                  state->combat.scout_active ||
                   state->combat.stairs_show));
             /* The room ticks its own clock/sky/rotation countdowns.
                Idle explore re-renders stale (B1's per-poll fn_10E6A:

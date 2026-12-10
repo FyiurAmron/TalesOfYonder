@@ -321,6 +321,23 @@ typedef struct yt2_combat {
     unsigned int picker_spell_caster;
     unsigned int picker_learn_spell_id;
     unsigned int picker_learn_item_id;
+    unsigned int picker_lore_record_id;
+    uint16_t picker_lore_row_word2;
+    int lore_open; /* fn_1BBF0 pager live */
+    uint32_t lore_off;
+    unsigned int lore_avail;
+    unsigned int lore_lines;
+    unsigned int lore_pos;
+    int lore_shadow;
+    unsigned int lore_per_col;
+    unsigned int lore_per_page;
+    unsigned int lore_zeros;
+    unsigned int lore_bank;
+    unsigned int lore_pic;
+    unsigned int lore_pic_x;
+    unsigned int lore_pic_y;
+    uint16_t lore_cols[2][3]; /* x, y, color per column */
+    unsigned int lore_col_count;
     int scout_active;         /* sub_1B869 viewpoint held until a key */
     uint16_t scout_x;
     uint16_t scout_y;
