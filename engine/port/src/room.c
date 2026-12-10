@@ -4011,6 +4011,13 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
     return YT2_STATUS_OK;
 }
 
+void yt2_room_mark_visited(yt2_room *room)
+{
+    if (room != NULL && room->party != NULL) {
+        yt2_room_probe_neighbours(room);
+    }
+}
+
 int yt2_room_relocate(yt2_room *room)
 {
     if (room == NULL) {

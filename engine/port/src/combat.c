@@ -10062,8 +10062,8 @@ static int combat_dialogue_bonus_close(yt2_combat *combat,
                                        yt2_room_present_fn present,
                                        void *context);
 
-/* Train receipt dismissed (fn_0C1E9 WaitKey into the plain path;
-   the fn_09484 bonus-spend screen stays deferred). */
+/* Train receipt dismissed (fn_0C1E9 WaitKey into the plain path,
+   then the fn_09484 bonus-spend screen while points remain). */
 static int combat_dialogue_train_dismiss(yt2_combat *combat,
                                          yt2_room_present_fn present,
                                          void *context)
@@ -11450,8 +11450,8 @@ static int combat_cast_execute_record(yt2_combat *combat,
         }
     } else if ((record.flags2 & 0x0004u) != 0u) {
         /* loc_1C97E/loc_1CB92: teleport (stepwise bays w8C..w92,
-           straight bay w94).  The engage-object-on-arrival leg
-           (loc_1CB3C) stays deferred: relocate regathers instead. */
+           straight bay w94); arrival on a monster engages formal
+           combat (loc_1CB3C). */
         int dx = 0;
         int dy = 0;
         unsigned int distance = 0u;
@@ -11498,14 +11498,37 @@ static int combat_cast_execute_record(yt2_combat *combat,
         if (ok) {
             party->x = (uint16_t)nx;
             party->y = (uint16_t)ny;
+            /* loc_1CB0B: fn_1203A marks the arrival neighbours
+               before the engage search. */
+            yt2_room_mark_visited(combat->room);
+            /* loc_1CB3C: arriving on a monster engages formal
+               combat with it (record moves to the engaged row). */
+            if ((combat->room->f5064 & 0x1000u) == 0u) {
+                for (unsigned int oi = 0u;
+                     oi < YT2_ROOM_OBJECT_SLOTS; oi++) {
+                    yt2_room_object *obj = &combat->room->objects[oi];
+
+                    if (obj->id != 0u && (int)obj->x == nx &&
+                        (int)obj->y == ny && (int16_t)obj->hp > 0) {
+                        combat->room->f5064 |= 0x1000u;
+                        combat->room->near_objects[1] = *obj;
+                        memset(obj, 0, sizeof(*obj));
+                        combat->room->f5064 |=
+                            (uint16_t)(combat->room->near_objects[1].group &
+                                       0xE000u);
+                        break;
+                    }
+                }
+            }
             yt2_room_relocate(combat->room);
         } else {
             combat_cast_fail(combat);
         }
     } else if ((record.flags2 & 0x0020u) != 0u) {
         /* loc_1CC13: MARK (505E 0x80 from the dialog-34 MARK pick)
-           stores the party words at caster+0xF0 (w96); RETURN
-           restores them.  Other w96 offsets stay deferred. */
+           stores the party words at caster+w96; RETURN restores
+           them.  MARK OR RETURN is the only flags2&0x20 spell in
+           the shipped table (w96=0xF0, the mark[] block). */
         if (record.w96 == 0xF0u) {
             if ((combat->room->f505e & 0x0080u) != 0u) {
                 caster->mark[0] = party->x;

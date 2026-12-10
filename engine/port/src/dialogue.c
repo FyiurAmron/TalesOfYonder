@@ -947,7 +947,8 @@ static void dialogue_level_eligibility(yt2_dialogue *dialogue,
 }
 
 /* fn_0C1E9 train arm (type_word 0x4000).  The fn_09484 bonus-spend
-   screen after purchase stays deferred (any key dismisses instead). */
+   screen after purchase is combat-side (combat.c bonus paint and
+   spend keys, entered from the train dismiss). */
 static int dialogue_train_arm(const uint8_t *bytes, size_t size,
                               yt2_party *party, yt2_dialogue *dialogue,
                               const yt2_dialogue_keyword *keyword,

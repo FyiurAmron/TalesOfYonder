@@ -4825,6 +4825,16 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: `yt2p-tests: OK`, `port-combat: OK`.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 teleport arrival engagement (loc_1CB3C):
+  cast teleports landing on a monster now engage formal combat
+  with it (record moves to the engaged row, formal bits set)
+  instead of plain relocate. MARK/RETURN verified complete
+  (MARK OR RETURN is the only flags2&0x20 spell, w96=0xF0);
+  shop/bonus-spend deferred comments were stale (screen exists
+  combat-side).
+  - Gates: `yt2p-tests: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.
