@@ -13246,13 +13246,20 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
         }
         /* Cast UI (loc_00758). */
         return combat_cast_open(combat, present, context);
-    } else if (ascii == 'Z') {
+    } else if (ascii == 'V') {
+        /* Version receipt (loc_00809 fn_13E2F): two side-panel
+           lines, held like other receipts until the next gather. */
         if (combat->chest_open || combat->chest_prompt) {
             return YT2_STATUS_OK;
         }
-        /* ZZZ rest (loc_006FD fn_0E7B2). */
-        return YT2_STATUS_OK;
+        chest_set_side_panel(combat, "REGISTERED",
+                             CHEST_SIDE_PANEL_COLOR, "VER 2.10",
+                             CHEST_SIDE_PANEL_COLOR, NULL, 0u);
+        return yt2_combat_repaint(combat, present, context);
     } else if (ascii == 'R') {
+        if (combat->chest_open || combat->chest_prompt) {
+            return YT2_STATUS_OK;
+        }
         /* R rest (loc_006FD fn_0E7B2).  The Z key itself is ignored
            (tbl entry loc_00817); ZZZ rests only as the mouse icon. */
         return combat_camp_rest(combat, present, context);

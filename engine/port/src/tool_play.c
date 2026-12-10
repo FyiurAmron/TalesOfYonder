@@ -1826,6 +1826,7 @@ static void session_key(play_state *state, const yt2_input_event *event,
             return;
         }
         if ((ascii == 'S' || ascii == 'A' || ascii == 'P' || ascii == 'Z' ||
+             ascii == 'R' || ascii == 'V' ||
              (ascii >= '1' && ascii <= '4')) &&
             state->have_combat) {
             if (yt2_combat_key(&state->combat, ascii, explore_present,

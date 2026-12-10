@@ -3934,6 +3934,72 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* 'V' version receipt + 'R' rest key (tbl_KeyDispatch). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        unsigned int scene0;
+        int found = 0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        CHECK(yt2_combat_key(&fix.combat, 'V', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        for (unsigned int r = 0u; r < 12u && !found; r++) {
+            for (unsigned int c = 0u; c < 72u; c++) {
+                if (fix.combat.surface->pixels
+                        [(96u + r) * fix.combat.surface->stride +
+                         240u + c] == 0x8Au) {
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        CHECK(found);
+        scene0 = party->scene;
+        CHECK(yt2_combat_key(&fix.combat, 'R', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(party->scene != scene0);
+        test_formal_free(&fix);
+    }
+
+    /* Password door (fn_19A3D): Blank Key (578) targeting at the
+       dest-170 entry sets quest word3 bit 0x1000. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->x = 164u;
+        party->y = 40u;
+        party->facing = 0x2000u;
+        party->pool[0].id = 578u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 578u;
+        fix.combat.quick_access[0].count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.password_target_open);
+        CHECK(fix.combat.password_target_kind == 1);
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.password_target_open);
+        CHECK((party->quest_flags[3] & 0x1000u) != 0u);
+        test_formal_free(&fix);
+    }
+
     /* flags3 solver tail (loc_1D527): HOLY RAIN (f3&4, w84 80 ->
        -48), TREMOR (f3&2, w84 290 -> -174) and TURBULENT
        ATMOSPHERE (f3&1, w84 450 -> -270) all land on the engaged
@@ -4266,38 +4332,6 @@ int test_combat(void)
         CHECK(strcmp(dialogue->pay_error_text,
                      "YOU DON'T HAVE ENOUGH GOLD.") == 0);
         CHECK(party->gold[2] == 0x01u && party->gold[3] == 0x00u);
-        test_formal_free(&fix);
-    }
-    /* Password door (fn_19A3D): Blank Key (578) targeting at the
-       dest-170 entry sets quest word3 bit 0x1000. */
-    {
-        test_formal fix;
-        unsigned int frames = 0u;
-        yt2_party *party;
-
-        if (!test_formal_init(&fix)) {
-            return test_failures == 0;
-        }
-        fix.room.f5064 &= (uint16_t)~0x1000u;
-        party = fix.room.party;
-        party->explore_flags |= 0x1000u;
-        party->x = 164u;
-        party->y = 40u;
-        party->facing = 0x2000u;
-        party->pool[0].id = 578u;
-        party->pool[0].count = 1u;
-        fix.combat.quick_access[0].id = 578u;
-        fix.combat.quick_access[0].count = 1u;
-        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
-                               test_present_count, &frames) ==
-              YT2_STATUS_OK);
-        CHECK(fix.combat.password_target_open);
-        CHECK(fix.combat.password_target_kind == 1);
-        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
-                               test_present_count, &frames) ==
-              YT2_STATUS_OK);
-        CHECK(!fix.combat.password_target_open);
-        CHECK((party->quest_flags[3] & 0x1000u) != 0u);
         test_formal_free(&fix);
     }
     return test_failures == 0;
