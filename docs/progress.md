@@ -4790,6 +4790,14 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: `yt2p-tests: OK`, `port-combat: OK`.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 weapon use (fn_1C64A): broken-weapon repair
+  picker (cached fit member, dialog-9 pick), repair-tier rolls
+  against the 6B84h threshold table (ported to weapon_table.c),
+  destroy/repair/plain-fail dialog texts. Picker portrait
+  clicks confirm directly.
+  - Gates: `yt2p-tests: OK`, `port-combat: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

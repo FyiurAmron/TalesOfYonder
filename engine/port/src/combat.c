@@ -10,6 +10,7 @@
 #include "yt2/cursor.h"
 #include "yt2/item_detail.h"
 #include "yt2/lore_tables.h"
+#include "yt2/weapon_table.h"
 #include "yt2/mapview.h"
 #include "yt2/text.h"
 
@@ -301,6 +302,9 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->picker_spell_caster = 0u;
     combat->picker_learn_spell_id = 0u;
     combat->picker_learn_item_id = 0u;
+    combat->picker_weapon_item_id = 0u;
+    combat->picker_weapon_ax_base = 0u;
+    combat->weapon_saved_member = 0u;
     combat->picker_lore_record_id = 0u;
     combat->picker_lore_row_word2 = 0u;
     combat->lore_open = 0;
@@ -6091,6 +6095,139 @@ static int combat_lore_advance(yt2_combat *combat, int esc,
     return yt2_combat_repaint(combat, present, context);
 }
 
+/* fn_199FB dialog text block: wipe the side panel, paint the
+   lines at (240,96) in 0x8A, present. */
+static void combat_dialog_text(yt2_combat *combat,
+                               const char *const *lines, unsigned int count,
+                               yt2_room_present_fn present, void *context)
+{
+    chest_side_panel_clear(combat, 1);
+    for (unsigned int i = 0u; i < count; i++) {
+        yt2_text_draw(combat->surface, 240, 96 + (int)i * 6, lines[i],
+                      0x8Au);
+    }
+    if (present != NULL) {
+        present(context);
+    }
+}
+
+/* fn_179C4 8000h arm (repaired weapon): the found slot's id
+   becomes its count word (the pristine subtype) in place and
+   the count clears; an equipment slot also clears its wear
+   counter (BE/C0/C2 by slot).  No weight falls. */
+static void combat_weapon_repaired_transform(yt2_combat *combat,
+                                             unsigned int id)
+{
+    yt2_party *party = combat->room->party;
+    unsigned int i;
+
+    combat_flush_staged(combat);
+    for (i = 0u; i < YT2_POOL_SLOTS; i++) {
+        if (party->pool[i].id == id) {
+            party->pool[i].id = party->pool[i].count;
+            party->pool[i].count = 0u;
+            return;
+        }
+    }
+    for (i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+        unsigned int slot = party->assigned[i];
+        yt2_character *member;
+        unsigned int j;
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[slot - 1u];
+        for (j = 0u; j < YT2_PACK_SLOTS; j++) {
+            if (member->pack[j].id == id) {
+                member->pack[j].id = member->pack[j].count;
+                member->pack[j].count = 0u;
+                return;
+            }
+        }
+        for (j = 0u; j < YT2_EQUIPMENT_SLOTS; j++) {
+            if (member->equipment[j].id == id) {
+                member->equipment[j].id = member->equipment[j].count;
+                member->equipment[j].count = 0u;
+                if (j == 0u) {
+                    member->wear[0] = 0u;
+                } else if (j == 2u) {
+                    member->wear[1] = 0u;
+                } else if (j == 3u) {
+                    member->wear[2] = 0u;
+                }
+                return;
+            }
+        }
+    }
+}
+
+/* fn_1C64A resolve: repair-tier roll against the 6B84h table. */
+static void combat_resolve_weapon_use(yt2_combat *combat, unsigned int slot,
+                                    unsigned int id, unsigned int ax_base,
+                                    yt2_room_present_fn present,
+                                    void *context)
+{
+    static const char *const fail_plain[4] = {
+        "YOUR ATTEMPT", "TO REPAIR", "THE ITEM HAS", "FAILED."};
+    static const char *const fail_destroyed[6] = {
+        "YOUR ATTEMPT", "TO REPAIR", "THE ITEM HAS", "FAILED!  THE",
+        "ITEM WAS", "DESTROYED."};
+    static const char *const repaired[2] = {"THE ITEM IS", "REPAIRED."};
+    yt2_character *member = &combat->room->party->roster[slot - 1u];
+    int repair = (int)member->current.skills.repair;
+    int tier_off = repair < 0x32 ? 0
+                   : repair < 0x41 ? 4
+                   : repair < 0x50 ? 8
+                   : repair < 0x5F ? 12
+                                   : 16;
+    uint16_t lo = yt2_weapon_table_at((int)ax_base, tier_off, 0);
+    uint16_t hi = yt2_weapon_table_at((int)ax_base, tier_off, 1);
+    unsigned int roll = yt2_create_rand(&combat->room->rng_seed,
+                                        combat->room->time_word, 100u);
+
+    if (roll < lo) {
+        combat_sfx(combat, 0x28u);
+        combat_dialog_text(combat, fail_destroyed, 6u, present, context);
+        (void)combat_transfer_consume(combat, id);
+    } else if (roll <= hi) {
+        combat_sfx(combat, 7u);
+        combat_dialog_text(combat, repaired, 2u, present, context);
+        combat_weapon_repaired_transform(combat, id);
+    } else {
+        combat_dialog_text(combat, fail_plain, 4u, present, context);
+    }
+    combat_dialogue_save_party(combat);
+}
+
+/* fn_1C64A entry: cached fit member resolves directly, else the
+   dialog-9 member picker opens. */
+static void combat_weapon_use(yt2_combat *combat, unsigned int id,
+                              unsigned int ax_base,
+                              yt2_room_present_fn present, void *context)
+{
+    /* fn_1C64A entry flushes staged stores (fn_19AC4). */
+    combat_flush_staged(combat);
+    if (combat->weapon_saved_member != 0u &&
+        combat->weapon_saved_member <= YT2_ROSTER_SLOTS &&
+        (combat->room->party->roster[combat->weapon_saved_member - 1u]
+             .status &
+         0x1C40u) == 0u) {
+        combat_resolve_weapon_use(combat, combat->weapon_saved_member, id,
+                                  ax_base, present, context);
+        return;
+    }
+    combat->weapon_saved_member = 0u;
+    combat->dialogue_picker_open = 1;
+    combat->dialogue_picker_translate = 0;
+    combat->dialogue_picker_itemuse = 0;
+    combat->picker_weapon_item_id = id;
+    combat->picker_weapon_ax_base = ax_base;
+    if (present != NULL) {
+        present(context);
+    }
+}
+
 /* fn_1DC94 spell item entry: name paint, record load, dialog-32
    USE/LEARN choice on row&0x200. */
 static void combat_spell_item_use(yt2_combat *combat,
@@ -6321,7 +6458,21 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         }
         return;
     }
-    /* Weapon-use (fn_1C64A) gate sits here in B1's order. */
+    if (row != NULL &&
+        (((combat_read16(def + 12) & 0xC000u) != 0u &&
+          (combat_read16(row + 2) & 0x100u) != 0u) ||
+         ((combat_read16(def + 12) & 0x800u) != 0u &&
+          (combat_read16(row + 2) & 0x40u) != 0u))) {
+        /* loc_19C7F: axBase is row word 4 (C000 arm) / word 3
+           (800 arm) of the held item's row. */
+        unsigned int ax_base =
+            (combat_read16(def + 12) & 0xC000u) != 0u
+                ? combat_read16(row + 8)
+                : combat_read16(row + 6);
+
+        combat_weapon_use(combat, id, ax_base, present, context);
+        return;
+    }
     if (row != NULL && (combat_read16(row + 2) & 0x600u) != 0u) {
         combat_spell_item_use(combat, pack_member, id, row, present,
                               context);
@@ -8971,6 +9122,23 @@ static int combat_dialogue_picker_confirm(yt2_combat *combat,
     yt2_party *party = combat->room->party;
 
     if (party == NULL || slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return YT2_STATUS_OK;
+    }
+    if (combat->picker_weapon_item_id != 0u) {
+        unsigned int weapon_id;
+        unsigned int weapon_ax;
+
+        if ((party->roster[slot - 1u].status & 0x1C40u) != 0u) {
+            combat_sfx(combat, 3u);
+            return YT2_STATUS_OK;
+        }
+        weapon_id = combat->picker_weapon_item_id;
+        weapon_ax = combat->picker_weapon_ax_base;
+        combat->picker_weapon_item_id = 0u;
+        combat->dialogue_picker_open = 0;
+        combat->weapon_saved_member = slot;
+        combat_resolve_weapon_use(combat, slot, weapon_id, weapon_ax,
+                                  present, context);
         return YT2_STATUS_OK;
     }
     if (combat->dialogue_picker_itemuse) {
