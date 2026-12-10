@@ -4771,6 +4771,15 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     live-chest OK.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 spell items (fn_1DC94): shared cast tail
+  extracted from fn_1C738 (deduct flag; spell items cast free,
+  no sub_0E783 cost leg), dialog-32 USE/LEARN choice, learn via
+  picker (spellbook (f-1) bit, consume), target spells via the
+  item picker. Picker portrait clicks now confirm directly
+  (previously F-key only). Unit tests pin learn/ward/no-deduct.
+  - Gates: `yt2p-tests: OK`, `port-combat/cancel: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

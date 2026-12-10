@@ -3466,6 +3466,65 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Spell items (fn_1DC94): dialog-32 pick (680 -> spell 6)
+       opens USE/LEARN; learn sets the spellbook bit, use casts
+       the ward spell free (no cost leg), both consume.  Driven
+       via quick-access right-click (fn_1789B usable gate). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->pool[0].id = 680u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 680u;
+        fix.combat.quick_access[0].count = 1u;
+        party->roster[0].current.combat.magic_points = 50u;
+        /* Spell 6 LEARN eligibility (sub_1DDE1): w9a&3F=0x36 status
+           overlap and level >= req 3 required. */
+        party->roster[0].level = 5u;
+        party->roster[0].status |= 0x10u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.spell_choice_open);
+        CHECK(yt2_combat_click(&fix.combat, 250, 134, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.spell_choice_open);
+        CHECK(fix.combat.dialogue_picker_open);
+        CHECK(yt2_combat_click(&fix.combat, 24, 163, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.dialogue_picker_open);
+        CHECK((party->roster[0].spellbook[0] & 0x0400u) != 0u);
+        CHECK(party->pool[0].id == 0u);
+        /* USE path: ward timer slot 3 (w80=3) set to 15, MP kept. */
+        party->pool[0].id = 680u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 680u;
+        fix.combat.quick_access[0].count = 1u;
+        party->ward_timers[2] = 0u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.spell_choice_open);
+        CHECK(yt2_combat_click(&fix.combat, 250, 122, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.spell_choice_open);
+        CHECK(party->ward_timers[2] == 15u);
+        CHECK(party->roster[0].current.combat.magic_points == 50u);
+        CHECK(party->pool[0].id == 0u);
+        test_formal_free(&fix);
+    }
+
     /* flags3 solver tail (loc_1D527): HOLY RAIN (f3&4, w84 80 ->
        -48), TREMOR (f3&2, w84 290 -> -174) and TURBULENT
        ATMOSPHERE (f3&1, w84 450 -> -270) all land on the engaged

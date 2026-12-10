@@ -153,6 +153,13 @@ static void combat_delay(yt2_combat *combat, unsigned int ticks);
 static void combat_rederive(yt2_combat *combat, yt2_character *member);
 static void combat_recompute(yt2_combat *combat, yt2_character *member);
 static void combat_write16(uint8_t *bytes, uint16_t value);
+static int combat_cast_execute_record(yt2_combat *combat,
+                                      const yt2_cast_spell *record_in,
+                                      unsigned int spell_id,
+                                      unsigned int caster_assigned,
+                                      yt2_character *caster, int target,
+                                      yt2_room_present_fn present,
+                                      void *context, int deduct);
 static void combat_apply_damage(yt2_combat *combat,
                                 yt2_room_present_fn present, void *context);
 static void combat_check_wipe(yt2_combat *combat,
@@ -282,6 +289,15 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->password_target_open = 0;
     combat->password_target_item = 0u;
     combat->password_target_kind = 0;
+    combat->spell_choice_open = 0;
+    combat->spell_choice_item_id = 0u;
+    combat->spell_choice_spell_id = 0u;
+    combat->spell_choice_pack_member = 0u;
+    combat->picker_spell_id = 0u;
+    combat->picker_spell_item_id = 0u;
+    combat->picker_spell_caster = 0u;
+    combat->picker_learn_spell_id = 0u;
+    combat->picker_learn_item_id = 0u;
     combat->scout_active = 0;
     combat->scout_x = 0u;
     combat->scout_y = 0u;
@@ -3179,6 +3195,11 @@ static int combat_repaint_impl(yt2_combat *combat,
             yt2_text_draw(combat->surface, 240, 132, "RETURN", 0x8Au);
         }
     }
+    if (combat->spell_choice_open) {
+        /* Dialog 32 (fn_1DC94 row&0x200): USE ITEM? / LEARN SPELL? */
+        yt2_text_draw(combat->surface, 240, 120, "USE ITEM?", 0x8Au);
+        yt2_text_draw(combat->surface, 240, 132, "LEARN SPELL?", 0x8Au);
+    }
     if (combat->cast_cursor_confirm) {
         /* Dialog 4 (cursor drop confirm) over the side panel. */
         yt2_text_draw(combat->surface, 240, 96, "DO YOU WANT", 0x8Au);
@@ -5607,6 +5628,201 @@ static void combat_specials_use(yt2_combat *combat, unsigned int id,
     }
 }
 
+/* fn_1DC94 tail: explore/formal gates, target pick for target
+   spells (flags1&0x8000), else cast without the cost leg. */
+static void combat_spell_cast_tail(yt2_combat *combat,
+                                   unsigned int pack_member,
+                                   unsigned int id,
+                                   const yt2_cast_spell *record,
+                                   unsigned int spell_id,
+                                   yt2_room_present_fn present,
+                                   void *context)
+{
+    yt2_party *party = combat->room->party;
+    int formal = (combat->room->f5064 & 0x1000u) != 0u;
+    unsigned int slot;
+    yt2_character *caster;
+
+    if (formal ? (record->flags1 & 0x0400u) != 0u
+               : (record->flags2 & 0x3000u) != 0u) {
+        combat_sfx(combat, 3u);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (pack_member == 0u || pack_member > YT2_PARTY_ASSIGNED_MAX) {
+        return;
+    }
+    slot = party->assigned[pack_member - 1u];
+    if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return;
+    }
+    caster = &party->roster[slot - 1u];
+    if ((record->flags1 & 0x8000u) != 0u) {
+        combat->dialogue_picker_open = 1;
+        combat->dialogue_picker_itemuse = 1;
+        combat->dialogue_picker_item = id;
+        combat->dialogue_picker_pack_member = pack_member;
+        combat->picker_spell_id = spell_id;
+        combat->picker_spell_item_id = id;
+        combat->picker_spell_caster = pack_member;
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    (void)combat_cast_execute_record(combat, record, spell_id, pack_member,
+                                     caster, (int)pack_member - 1, present,
+                                     context, 0);
+    (void)combat_transfer_consume(combat, id);
+    for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+        combat->quick_access[i].id = party->pool[i].id;
+        combat->quick_access[i].count = party->pool[i].count;
+    }
+    combat_dialogue_save_party(combat);
+}
+
+/* fn_1DC94 spell item entry: name paint, record load, dialog-32
+   USE/LEARN choice on row&0x200. */
+static void combat_spell_item_use(yt2_combat *combat,
+                                  unsigned int pack_member,
+                                  unsigned int id, const uint8_t *row,
+                                  yt2_room_present_fn present,
+                                  void *context)
+{
+    yt2_cast_spell record;
+    unsigned int spell_id;
+
+    combat_item_name_side_panel(combat, id);
+    spell_id = combat_read16(row + 4);
+    if (yt2_dialogue_spell_record(combat->world->bytes, combat->world->size,
+                                  spell_id, &record) != YT2_STATUS_OK) {
+        return;
+    }
+    if ((combat_read16(row + 2) & 0x200u) != 0u) {
+        combat->spell_choice_open = 1;
+        combat->spell_choice_item_id = id;
+        combat->spell_choice_spell_id = spell_id;
+        combat->spell_choice_pack_member = pack_member;
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    combat_spell_cast_tail(combat, pack_member, id, &record, spell_id,
+                           present, context);
+}
+
+/* sub_1DDE1/sub_1DE24: grey out (overlay 8000h) assigned members
+   who already know the spell, lack the w9a status bits, or are
+   under the record's level requirement; stop at the first empty
+   assigned slot. Cleared when the picker closes. */
+static void combat_learn_mark(yt2_combat *combat, unsigned int spell_id)
+{
+    yt2_party *party = combat->room->party;
+    yt2_cast_spell record;
+
+    if (yt2_dialogue_spell_record(combat->world->bytes,
+                                  combat->world->size, spell_id,
+                                  &record) != YT2_STATUS_OK) {
+        return;
+    }
+    for (unsigned int i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+        unsigned int slot = party->assigned[i];
+        yt2_character *member;
+        unsigned int word;
+        int known = 0;
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            break;
+        }
+        member = &party->roster[slot - 1u];
+        word = (spell_id - 1u) / 16u;
+        if (word < YT2_SPELLBOOK_WORDS) {
+            known = (member->spellbook[word] &
+                     (uint16_t)(0x8000u >> ((spell_id - 1u) % 16u))) != 0u;
+        }
+        if (known ||
+            (member->status & (record.w9a & 0x3Fu)) == 0u ||
+            member->level < record.req_level) {
+            member->overlay |= 0x8000u;
+        }
+    }
+}
+
+static void combat_learn_clear(yt2_combat *combat)
+{
+    yt2_party *party = combat->room->party;
+
+    if (party == NULL) {
+        return;
+    }
+    for (unsigned int i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+        unsigned int slot = party->assigned[i];
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            break;
+        }
+        party->roster[slot - 1u].overlay &= 0x7FFFu;
+    }
+}
+
+static int combat_spell_choice_key(yt2_combat *combat, unsigned int ascii,
+                                   yt2_room_present_fn present,
+                                   void *context)
+{
+    if (ascii == 0x1Bu) {
+        combat->spell_choice_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    return YT2_STATUS_OK;
+}
+
+static int combat_spell_choice_click(yt2_combat *combat, int x, int y,
+                                     int right,
+                                     yt2_room_present_fn present,
+                                     void *context)
+{
+    if (right) {
+        combat->spell_choice_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (x >= 240 && x <= 311 && y >= 120 && y <= 125) {
+        yt2_cast_spell record;
+
+        combat->spell_choice_open = 0;
+        if (yt2_dialogue_spell_record(combat->world->bytes,
+                                      combat->world->size,
+                                      combat->spell_choice_spell_id,
+                                      &record) == YT2_STATUS_OK) {
+            combat_spell_cast_tail(combat,
+                                   combat->spell_choice_pack_member,
+                                   combat->spell_choice_item_id, &record,
+                                   combat->spell_choice_spell_id, present,
+                                   context);
+        }
+        return YT2_STATUS_OK;
+    }
+    if (x >= 240 && x <= 311 && y >= 132 && y <= 137) {
+        combat->spell_choice_open = 0;
+        combat->dialogue_picker_open = 1;
+        combat->dialogue_picker_itemuse = 1;
+        combat->dialogue_picker_item = combat->spell_choice_item_id;
+        combat->dialogue_picker_pack_member =
+            combat->spell_choice_pack_member;
+        combat->picker_learn_spell_id = combat->spell_choice_spell_id;
+        combat->picker_learn_item_id = combat->spell_choice_item_id;
+        combat_learn_mark(combat, combat->spell_choice_spell_id);
+        if (present != NULL) {
+            present(context);
+        }
+        return YT2_STATUS_OK;
+    }
+    /* Outside the id 5..7 rows fn_0A834 (0x1000-mode) repolls. */
+    return YT2_STATUS_OK;
+}
+
 static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
                             unsigned int id, yt2_room_present_fn present,
                             void *context)
@@ -5697,8 +5913,13 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         }
         return;
     }
-    /* Weapon-use (fn_1C64A), spell items (fn_1DC94) and lore
-       (fn_1BBF0) gates sit here in B1's order; they follow. */
+    /* Weapon-use (fn_1C64A) and lore (fn_1BBF0) gates sit here in
+       B1's order; they follow. */
+    if (row != NULL && (combat_read16(row + 2) & 0x600u) != 0u) {
+        combat_spell_item_use(combat, pack_member, id, row, present,
+                              context);
+        return;
+    }
     if (row != NULL && (combat_read16(row) & 4u) != 0u) {
         /* Transfer items (fn_1DC44): the door-transfer attempt
            (param-row word0 bit 2, loc_19CAC). */
@@ -8451,6 +8672,113 @@ static int combat_dialogue_picker_confirm(yt2_combat *combat,
             }
             return YT2_STATUS_OK;
         }
+        if (combat->picker_learn_spell_id != 0u) {
+            /* Dialog-32 LEARN: overlay-gated spellbook bit, staged
+               feedback slot, item consumed. */
+            unsigned int spell_id;
+            unsigned int item_id;
+            int assigned_index = -1;
+
+            if ((target->overlay & 0x8000u) != 0u) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            spell_id = combat->picker_learn_spell_id;
+            item_id = combat->picker_learn_item_id;
+            combat->picker_learn_spell_id = 0u;
+            combat->picker_learn_item_id = 0u;
+            combat->dialogue_picker_open = 0;
+            combat->dialogue_picker_itemuse = 0;
+            {
+                unsigned int word = (spell_id - 1u) / 16u;
+
+                if (word < YT2_SPELLBOOK_WORDS) {
+                    target->spellbook[word] =
+                        (uint16_t)(target->spellbook[word] |
+                                   (0x8000u >> ((spell_id - 1u) % 16u)));
+                }
+            }
+            for (unsigned int i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+                if (party->assigned[i] == slot) {
+                    assigned_index = (int)i;
+                    break;
+                }
+            }
+            if (assigned_index >= 0) {
+                yt2_combat_damage *dmg;
+
+                for (unsigned int i = 0u;
+                     i < YT2_COMBAT_DAMAGE_SLOTS; i++) {
+                    combat->damage_slots[i].effect = 0u;
+                    combat->damage_slots[i].member = -1;
+                    combat->damage_slots[i].status = 0u;
+                    combat->damage_slots[i].amount = 0u;
+                    combat->damage_slots[i].aux = 0u;
+                    combat->damage_slots[i].staged = 0;
+                }
+                dmg = &combat->damage_slots[assigned_index];
+                dmg->effect = 3u;
+                dmg->member = assigned_index;
+                dmg->amount = 0u;
+                dmg->staged = 1;
+                combat_apply_damage(combat, present, context);
+            }
+            (void)combat_transfer_consume(combat, item_id);
+            combat_learn_clear(combat);
+            combat_dialogue_save_party(combat);
+            /* fn_1DC94 shared tail (loc_1DDC4): the side panel
+               wipes (fn_06EA4) and the explore gather repaints,
+               so the item name painted at entry does not linger. */
+            chest_side_panel_clear(combat, 1);
+            combat->room->f505e &= (uint16_t)~0x100u;
+            combat->chest_side_panel_lines = 0u;
+            combat->chest_compass_fresh = 1u;
+            return yt2_combat_repaint(combat, present, context);
+        }
+        if (combat->picker_spell_id != 0u) {
+            /* Spell-item target pick: cast without cost, consume. */
+            unsigned int spell_id = combat->picker_spell_id;
+            unsigned int item_id = combat->picker_spell_item_id;
+            unsigned int caster_assigned = combat->picker_spell_caster;
+            int target_index = -1;
+            yt2_cast_spell record;
+            unsigned int caster_slot;
+
+            combat->picker_spell_id = 0u;
+            combat->picker_spell_item_id = 0u;
+            combat->dialogue_picker_open = 0;
+            combat->dialogue_picker_itemuse = 0;
+            for (unsigned int i = 0u; i < YT2_PARTY_ASSIGNED_MAX; i++) {
+                if (party->assigned[i] == slot) {
+                    target_index = (int)i;
+                    break;
+                }
+            }
+            if (target_index < 0 || caster_assigned == 0u ||
+                caster_assigned > YT2_PARTY_ASSIGNED_MAX ||
+                yt2_dialogue_spell_record(combat->world->bytes,
+                                          combat->world->size, spell_id,
+                                          &record) != YT2_STATUS_OK) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            caster_slot = party->assigned[caster_assigned - 1u];
+            if (caster_slot == 0u || caster_slot > YT2_ROSTER_SLOTS) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            (void)combat_cast_execute_record(
+                combat, &record, spell_id, caster_assigned,
+                &party->roster[caster_slot - 1u], target_index, present,
+                context, 0);
+            (void)combat_transfer_consume(combat, item_id);
+            for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+                combat->quick_access[i].id = party->pool[i].id;
+                combat->quick_access[i].count = party->pool[i].count;
+            }
+            combat_dialogue_save_party(combat);
+            return YT2_STATUS_OK;
+        }
         applied = id >= 0x36u && id <= 0x46u
                       ? yt2_dialogue_scroll_apply(target, row)
                       : yt2_dialogue_potion_apply(target, id);
@@ -10059,33 +10387,42 @@ static void combat_cast_clear_slots(yt2_combat *combat)
 
 /* Cast execution (loc_0E115 tail): deduct (sub_0E783), apply the
    fn_1C738 branches, close the menu. */
-static int combat_cast_execute(yt2_combat *combat, int target,
-                               yt2_room_present_fn present, void *context)
+/* Shared fn_1C738 tail (cast menu deducts costs; spell items do
+   not — fn_1DC94 has no sub_0E783 cost leg). */
+static int combat_cast_execute_record(yt2_combat *combat,
+                                      const yt2_cast_spell *record_in,
+                                      unsigned int spell_id,
+                                      unsigned int caster_assigned,
+                                      yt2_character *caster, int target,
+                                      yt2_room_present_fn present,
+                                      void *context, int deduct)
 {
     yt2_party *party = combat->room->party;
-    yt2_cast_entry *entry = &combat->cast_list[combat->cast_selected];
-    yt2_cast_spell record;
-    yt2_character *caster;
+    yt2_cast_spell record = *record_in;
     int formal = (combat->room->f5064 & 0x1000u) != 0u;
 
-    if (yt2_dialogue_spell_record(combat->world->bytes, combat->world->size,
-                                  entry->id, &record) != YT2_STATUS_OK) {
-        return YT2_STATUS_OK;
+    (void)formal;
+    if (deduct) {
+        caster->current.combat.magic_points =
+            (uint16_t)(caster->current.combat.magic_points - record.mp_cost);
+        combat_cast_bcd_set(party->nuore,
+                            combat_cast_bcd_value(party->nuore) -
+                                record.nuore_cost);
+        combat_cast_bcd_set(party->ore,
+                            combat_cast_bcd_value(party->ore) -
+                                record.ore_cost);
     }
-    caster = &party->roster[party->assigned[combat->cast_caster - 1u] - 1u];
-    caster->current.combat.magic_points =
-        (uint16_t)(caster->current.combat.magic_points - record.mp_cost);
-    combat_cast_bcd_set(party->nuore,
-                        combat_cast_bcd_value(party->nuore) -
-                            record.nuore_cost);
-    combat_cast_bcd_set(party->ore,
-                        combat_cast_bcd_value(party->ore) - record.ore_cost);
-    caster->last_spell = (uint16_t)entry->id;
-    combat->cast_last_caster = party->assigned[combat->cast_caster - 1u];
+    /* fn_1DC94 item casts write neither last-spell nor the saved
+       caster (only the fn_0DE48 menu path does). */
+    combat->spell_item_cast = !deduct;
+    if (deduct) {
+        caster->last_spell = (uint16_t)spell_id;
+        combat->cast_last_caster = party->assigned[caster_assigned - 1u];
+    }
     combat->room->f5062 |= 0x0020u; /* fn_1C738 entry (v_5062 0x20) */
     if ((record.flags2 & 0x8000u) != 0u) {
         /* loc_1C809: single-target staged slot at the caster index. */
-        unsigned int index = combat->cast_caster - 1u;
+        unsigned int index = caster_assigned - 1u;
         yt2_combat_damage *slot;
 
         for (unsigned int i = 0u; i < YT2_COMBAT_DAMAGE_SLOTS; i++) {
@@ -10436,6 +10773,24 @@ static int combat_cast_execute(yt2_combat *combat, int target,
         return yt2_combat_repaint(combat, present, context);
     }
     return yt2_combat_repaint(combat, present, context);
+}
+
+static int combat_cast_execute(yt2_combat *combat, int target,
+                               yt2_room_present_fn present, void *context)
+{
+    yt2_party *party = combat->room->party;
+    yt2_cast_entry *entry = &combat->cast_list[combat->cast_selected];
+    yt2_cast_spell record;
+    yt2_character *caster;
+
+    if (yt2_dialogue_spell_record(combat->world->bytes, combat->world->size,
+                                  entry->id, &record) != YT2_STATUS_OK) {
+        return YT2_STATUS_OK;
+    }
+    caster = &party->roster[party->assigned[combat->cast_caster - 1u] - 1u];
+    return combat_cast_execute_record(combat, &record, entry->id,
+                                      combat->cast_caster, caster, target,
+                                      present, context, 1);
 }
 
 /* SPELL/ENTER on the selection (loc_0E115 gates). */
@@ -11652,6 +12007,9 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
     if (combat->password_target_open) {
         return combat_password_target_key(combat, ascii, present, context);
     }
+    if (combat->spell_choice_open) {
+        return combat_spell_choice_key(combat, ascii, present, context);
+    }
     if (combat->sheet_open != 0u) {
         /* The sheet owns input (B1's loc_096C0 loop); ESC and C
            close, everything else re-polls. */
@@ -12606,6 +12964,31 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
     if (combat->password_target_open) {
         return combat_password_target_click(combat, x, y, right, present,
                                             context);
+    }
+    if (combat->spell_choice_open) {
+        return combat_spell_choice_click(combat, x, y, right, present,
+                                         context);
+    }
+    if (combat->dialogue_picker_open) {
+        unsigned int hit = chest_hit(chest_portraits, 4u, x, y);
+
+        if (right) {
+            return combat_dialogue_picker_cancel(combat, present, context);
+        }
+        if (hit == 0u) {
+            return YT2_STATUS_OK;
+        }
+        {
+            unsigned int member = (hit - 1u) / 10u + 1u;
+            unsigned int slot =
+                combat->room->party->assigned[member - 1u];
+
+            if (slot == 0u) {
+                return YT2_STATUS_OK;
+            }
+            return combat_dialogue_picker_confirm(combat, slot, present,
+                                                  context);
+        }
     }
     if (combat->sheet_open != 0u) {
         return combat_sheet_click(combat, x, y, right, present, context);

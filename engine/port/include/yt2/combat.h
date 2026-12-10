@@ -312,6 +312,15 @@ typedef struct yt2_combat {
     int password_target_open; /* fn_199A8 target wait (keyring/password) */
     unsigned int password_target_item;
     int password_target_kind; /* 0 keyring (fn_19CD2), 1 password (fn_19A3D) */
+    int spell_choice_open;    /* dialog 32 USE ITEM?/LEARN SPELL? */
+    unsigned int spell_choice_item_id;
+    unsigned int spell_choice_spell_id;
+    unsigned int spell_choice_pack_member;
+    unsigned int picker_spell_id;
+    unsigned int picker_spell_item_id;
+    unsigned int picker_spell_caster;
+    unsigned int picker_learn_spell_id;
+    unsigned int picker_learn_item_id;
     int scout_active;         /* sub_1B869 viewpoint held until a key */
     uint16_t scout_x;
     uint16_t scout_y;

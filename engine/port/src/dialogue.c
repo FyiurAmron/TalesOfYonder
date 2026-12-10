@@ -2211,6 +2211,9 @@ int yt2_dialogue_pack_add(yt2_character *member, unsigned int id,
 
 
 
+/* Cast list (sub_0E30F): spell ids 1..125 whose spellbook bit is set
+   (fn_17F76 -> sub_17FD1, member +0xCA). Equipment is never scanned,
+   so item spells from worn rings cannot appear here — in B1 or B2. */
 unsigned int yt2_dialogue_spell_list(const uint8_t *bytes, size_t size,
                                      const yt2_party *party,
                                      const yt2_character *member, int formal,
