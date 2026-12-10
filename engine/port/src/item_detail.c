@@ -190,6 +190,24 @@ const uint8_t *yt2_item_def(const yt2_items *items, unsigned int id)
     return items->bytes + offset;
 }
 
+/* Second param row (fn_02262's v_0CE4 window): def word2 is a
+   byte offset into the EMS frame (file base 0x7BD2E); 16 bytes
+   (4 offset/value stat pairs) when nonzero. */
+const uint8_t *yt2_item_param_row2(const yt2_items *items,
+                                   const uint8_t *record)
+{
+    uint16_t index;
+
+    if (items == NULL || record == NULL) {
+        return NULL;
+    }
+    index = read_u16(record + 2);
+    if (index == 0u) {
+        return NULL;
+    }
+    return table_at(items, 0x7BD2Eu, index, 16u);
+}
+
 const uint8_t *yt2_item_param_row(const yt2_items *items, const uint8_t *record)
 {
     if (record == NULL) {

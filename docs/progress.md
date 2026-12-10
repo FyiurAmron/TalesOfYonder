@@ -4798,6 +4798,18 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: `yt2p-tests: OK`, `port-combat: OK`.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 fn_1AEAE stat-leg items: second-row
+  (v_0CE4) items (Red/Orange potions) paint their name, pick a
+  member, apply the offset/value pairs permanently (clamped,
+  rederived, skill flags refreshed) and consume one unit.
+  Picker cancel now clears all picker mode fields so stale
+  spell/lore/weapon modes cannot misroute later confirms.
+  Open audit item: worn-ring spell casting path (fn_16925/
+  fn_1789B gates exclude rings in both B2 and the C# port;
+  B1's wear-to-cast-list path is not yet traced).
+  - Gates: `yt2p-tests: OK`, `port-combat: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

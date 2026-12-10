@@ -73,6 +73,11 @@ const uint8_t *yt2_item_def(const yt2_items *items, unsigned int id);
 const uint8_t *yt2_item_param_row(const yt2_items *items,
                                   const uint8_t *record);
 
+/* Second param row (fn_02262's v_0CE4 window), or NULL when the
+   record's word2 index is zero. */
+const uint8_t *yt2_item_param_row2(const yt2_items *items,
+                                   const uint8_t *record);
+
 /*
  * Bonus list for a record (fn_02262's v_0CE4 window): 8 words, four
  * stat-offset/value pairs applied on equip and removed on unequip,

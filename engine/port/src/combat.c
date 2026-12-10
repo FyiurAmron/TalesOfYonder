@@ -305,6 +305,7 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->picker_weapon_item_id = 0u;
     combat->picker_weapon_ax_base = 0u;
     combat->weapon_saved_member = 0u;
+    combat->picker_statleg = 0;
     combat->picker_lore_record_id = 0u;
     combat->picker_lore_row_word2 = 0u;
     combat->lore_open = 0;
@@ -6380,6 +6381,20 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
     if (combat_item(combat, id, &def, &row) != YT2_STATUS_OK || def == NULL) {
         return;
     }
+    if (yt2_item_param_row2(combat->items, def) != NULL) {
+        /* fn_1AEAE (v_0CE4 second row): name paint, member pick,
+           stat-leg pairs applied permanently (fn_0AB61/fn_0ABEC). */
+        combat_item_name_side_panel(combat, id);
+        combat->dialogue_picker_open = 1;
+        combat->dialogue_picker_itemuse = 1;
+        combat->dialogue_picker_item = id;
+        combat->dialogue_picker_pack_member = pack_member;
+        combat->picker_statleg = 1;
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
     if (id == 8u || id == 14u || id == 11u) {
         /* Equip toll equipment (fn_10B7E): 9469 bit + counter, and
            the found slot's id lights in place (8->9, 14->15,
@@ -8969,6 +8984,17 @@ static int combat_dialogue_picker_cancel(yt2_combat *combat,
     combat->dialogue_picker_open = 0;
     combat->dialogue_picker_translate = 0;
     combat->dialogue_pending_npc = 0u;
+    combat->dialogue_picker_itemuse = 0;
+    combat->picker_spell_id = 0u;
+    combat->picker_spell_item_id = 0u;
+    combat->picker_spell_caster = 0u;
+    combat->picker_learn_spell_id = 0u;
+    combat->picker_learn_item_id = 0u;
+    combat->picker_lore_record_id = 0u;
+    combat->picker_lore_row_word2 = 0u;
+    combat->picker_statleg = 0;
+    combat->picker_weapon_item_id = 0u;
+    combat->picker_weapon_ax_base = 0u;
     return yt2_combat_repaint(combat, present, context);
 }
 
@@ -9155,6 +9181,62 @@ static int combat_dialogue_picker_confirm(yt2_combat *combat,
             combat->dialogue_picker_open = 0;
             combat->dialogue_picker_itemuse = 0;
             return YT2_STATUS_OK;
+        }
+        if (combat->picker_statleg) {
+            unsigned int source_member =
+                combat->dialogue_picker_pack_member;
+            yt2_character *source;
+
+            if ((target->status & 0x1C40u) != 0u) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            combat->picker_statleg = 0;
+            combat->dialogue_picker_open = 0;
+            combat->dialogue_picker_itemuse = 0;
+            combat_item_bonus_apply(combat, slot, id, 1, 1);
+            /* fn_179C4 consume: one unit from the source pack;
+               stackable rows decrement, a clearing slot falls by
+               the def weight (loc_17B26).  Items staged from the
+               pool quick panel fall through to the shared search. */
+            {
+                int found = 0;
+
+                if (source_member >= 1u &&
+                    source_member <= YT2_PARTY_ASSIGNED_MAX) {
+                    unsigned int source_slot =
+                        party->assigned[source_member - 1u];
+
+                    if (source_slot != 0u &&
+                        source_slot <= YT2_ROSTER_SLOTS) {
+                        source = &party->roster[source_slot - 1u];
+                        for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
+                            if (source->pack[i].id == id) {
+                                int stackable = row != NULL &&
+                                    (combat_read16(row + 2u) & 1u) != 0u;
+
+                                found = 1;
+                                if (stackable &&
+                                    source->pack[i].count > 1u) {
+                                    source->pack[i].count--;
+                                } else {
+                                    source->pack[i].id = 0u;
+                                    source->pack[i].count = 0u;
+                                    source->carried_weight =
+                                        (uint16_t)(source->carried_weight -
+                                                   chest_def_weight(def));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!found) {
+                    (void)combat_transfer_consume(combat, id);
+                }
+            }
+            combat_dialogue_save_party(combat);
+            return yt2_combat_repaint(combat, present, context);
         }
         if (combat->picker_lore_record_id != 0u) {
             unsigned int record_id;

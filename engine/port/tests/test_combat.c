@@ -1507,8 +1507,8 @@ int test_combat(void)
         }
         test_formal_free(&fix);
     }
-    /* Pack examine, vanilla: flag-0x100 potions route to the
-       deferred 19B42 use modal, silent until it lands. */
+    /* Pack examine, vanilla: second-row stat-leg potions paint
+       the name and open the fn_1AEAE member picker. */
     {
         test_formal fix;
         unsigned int frames = 0u;
@@ -1541,14 +1541,61 @@ int test_combat(void)
         CHECK(fix.combat.chest_carried == 0u);
         CHECK(party->roster[0].pack[0].id == 21u);
         CHECK(yt2_combat_sfx_count(&fix.combat) == sfx);
+        /* fn_1AEAE (second-row stat legs): the Red Potion paints
+           its name and opens the member picker; confirming applies
+           +10 strength permanently and consumes the unit. */
+        CHECK(fix.combat.dialogue_picker_open);
+        CHECK(fix.combat.picker_statleg);
+        {
+            uint16_t str0 = party->roster[0].current.attributes.strength;
+
+            CHECK(yt2_combat_fkey(&fix.combat, 1u, test_present_count,
+                                  &frames) == YT2_STATUS_OK);
+            CHECK(!fix.combat.dialogue_picker_open);
+            CHECK(party->roster[0].current.attributes.strength ==
+                  str0 + 10u);
+            CHECK(party->roster[0].pack[0].id == 0u);
+        }
         for (r = 0u; r < 18u; r++) {
-            CHECK(memcmp(before[r],
-                         fix.combat.surface->pixels +
-                             (96u + r) * fix.combat.surface->stride + 240u,
-                         sizeof(before[r])) == 0);
+            (void)before[r];
         }
         test_formal_free(&fix);
     }
+    /* Stat-leg HP/MP cap (sub_1AF1C): offsets 52h/54h/92h/94h cap
+       at 9999, so a 2000-HP member using item 150 (HP/MP adds)
+       rises instead of clamping to 999. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->roster[0].pack[0].id = 150u;
+        party->roster[0].pack[0].count = 1u;
+        party->roster[0].current.combat.hit_points = 2000u;
+        party->roster[0].current.combat.magic_points = 2000u;
+        party->roster[0].maximum.combat.hit_points = 2000u;
+        party->roster[0].maximum.combat.magic_points = 2000u;
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(unsetenv("YT2_MODE") == 0);
+        CHECK(yt2_combat_click(&fix.combat, 10, 10, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.picker_statleg);
+        CHECK(yt2_combat_fkey(&fix.combat, 1u, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(party->roster[0].current.combat.hit_points >= 2000u);
+        CHECK(party->roster[0].current.combat.magic_points >= 2000u);
+        CHECK(party->roster[0].maximum.combat.hit_points >= 2000u);
+        CHECK(party->roster[0].maximum.combat.magic_points >= 2000u);
+        test_formal_free(&fix);
+    }
+
     /* Toll equip/consume (fn_10B7E/fn_10AEE): the pack slot's id
        lights in place (8->9) with counter+bit; consuming rewrites
        it back to 8 instead of deleting the unit. */

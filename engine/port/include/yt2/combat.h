@@ -324,6 +324,7 @@ typedef struct yt2_combat {
     unsigned int picker_weapon_item_id;
     unsigned int picker_weapon_ax_base;
     unsigned int weapon_saved_member; /* fn_1C64A cached picker member */
+    int picker_statleg; /* picker is an fn_1AEAE stat-leg use */
     unsigned int picker_lore_record_id;
     uint16_t picker_lore_row_word2;
     int lore_open; /* fn_1BBF0 pager live */
