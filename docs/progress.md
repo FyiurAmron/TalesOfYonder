@@ -4842,6 +4842,17 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: `yt2p-tests: OK`.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 rand trace + consumption audit: env-gated
+  roll trace in yt2_create_rand (YT2_RAND_TRACE=1). B1 fn_1797C
+  traced via a build/tmp copy of the generated M7 code: fight
+  consumption sequences are identical ([5, 55x8, 3] for the
+  two-volley spider fight) — no RNG divergence; live toughness
+  reports are seed variance. Ring item-spell use path remains
+  gated out in B1 itself (def&0x100/weapon-arm predicates);
+  documented open audit item.
+  - Gates: `yt2p-tests: OK`, `port-combat/cancel/input: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

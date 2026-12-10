@@ -1,6 +1,7 @@
 #include "yt2/create.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "yt2/classes.h"
@@ -154,6 +155,22 @@ uint16_t yt2_create_rand(uint16_t *seed, uint16_t time_word, uint16_t max)
     masked = (uint16_t)(masked & (0xFFFFu >> keep));
     if (masked > max) {
         masked = (uint16_t)(masked - max);
+    }
+    {
+        /* Optional roll trace for differential testing against B1
+           (YT2_RAND_TRACE=1): seed-in, max, result per call. */
+        static int trace_on = -1;
+
+        if (trace_on < 0) {
+            const char *env = getenv("YT2_RAND_TRACE");
+
+            trace_on = env != NULL && env[0] == '1' ? 1 : 0;
+        }
+        if (trace_on) {
+            fprintf(stderr, "RAND seed=%04X max=%u -> %u\n",
+                    (unsigned int)*seed, (unsigned int)max,
+                    (unsigned int)masked);
+        }
     }
     return masked;
 }
