@@ -1583,6 +1583,37 @@ int test_combat(void)
         CHECK((party->transfer_flags & 0x2000u) == 0u);
         test_formal_free(&fix);
     }
+    /* Non-stackable consume (fn_179C4): item 583 (row word2 = 0)
+       clears the whole slot and subtracts its weight from the
+       member's carried weight, even at count 2. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        uint16_t carried0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->quest_flags[11] |= 0x8000u; /* quest 177 ((flag-1) encoding) */
+        party->explore_flags |= 0x1000u;
+        party->roster[0].pack[0].id = 583u;
+        party->roster[0].pack[0].count = 2u;
+        party->roster[0].carried_weight = 3000u;
+        carried0 = party->roster[0].carried_weight;
+        fix.combat.quick_access[0].id = 583u;
+        fix.combat.quick_access[0].count = 2u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->roster[0].pack[0].id == 0u);
+        CHECK(party->roster[0].pack[0].count == 0u);
+        /* Def weight 2500 subtracted on the clear (fn_179C4). */
+        CHECK(party->roster[0].carried_weight == carried0 - 2500u);
+        test_formal_free(&fix);
+    }
     /* Bagged food camp eat (fn_0CE82 container leg): BREAD in a
        member bag's store is eaten at camp rest. */
     {
@@ -1609,6 +1640,74 @@ int test_combat(void)
             fix.combat.paperdoll.store_size);
         CHECK(eaten >= 1u);
         CHECK(store[2] == 0u && store[3] == 0u);
+        test_formal_free(&fix);
+    }
+    /* Bagged consume (fn_179C4 store leg): non-stackable 583 in a
+       bag clears its store cell (and its weight) on use. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        uint8_t *store;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->quest_flags[11] |= 0x8000u;
+        party->roster[0].pack[0].id = 6u;
+        party->roster[0].pack[0].count = 2u;
+        party->roster[0].carried_weight = 3000u;
+        fix.combat.quick_access[0].id = 583u;
+        fix.combat.quick_access[0].count = 2u;
+        store = fix.save.bytes + YT2_SAVE_STORE_OFFSET +
+                2u * YT2_SAVE_STORE_SIZE;
+        store[2] = 0x47u; /* 583 = 0x247 LE */
+        store[3] = 0x02u;
+        store[4] = 2u;
+        store[5] = 0u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(store[2] == 0u && store[3] == 0u && store[4] == 0u);
+        CHECK(party->roster[0].carried_weight == 500u);
+        test_formal_free(&fix);
+    }
+    /* Interleaved container order (sub_0CF31): a bagged copy in
+       pack slot 0 is consumed before a loose copy in slot 5. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        uint8_t *store;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->quest_flags[11] |= 0x8000u;
+        party->roster[0].pack[0].id = 6u;
+        party->roster[0].pack[0].count = 2u;
+        party->roster[0].pack[5].id = 583u;
+        party->roster[0].pack[5].count = 1u;
+        fix.combat.quick_access[0].id = 583u;
+        fix.combat.quick_access[0].count = 1u;
+        store = fix.save.bytes + YT2_SAVE_STORE_OFFSET +
+                2u * YT2_SAVE_STORE_SIZE;
+        store[2] = 0x47u;
+        store[3] = 0x02u;
+        store[4] = 1u;
+        store[5] = 0u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        /* Bagged copy consumed; loose slot 5 copy remains. */
+        CHECK(store[2] == 0u && store[3] == 0u);
+        CHECK(party->roster[0].pack[5].id == 583u);
         test_formal_free(&fix);
     }
     /* Container stage (B1 loc_16996): right-press on a pack
@@ -3222,6 +3321,15 @@ int test_combat(void)
         CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
                                test_present_count, &frames) ==
               YT2_STATUS_OK);
+        /* fn_199A8 target wait: name painted, door still locked
+           until the viewport click resolves it. */
+        CHECK(fix.combat.password_target_open);
+        CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET + 0x4Cu] & 0x20u) ==
+              0u);
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.password_target_open);
         CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET + 0x4Cu] & 0x20u) !=
               0u);
         test_formal_free(&fix);
@@ -3250,9 +3358,111 @@ int test_combat(void)
         CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
                                test_present_count, &frames) ==
               YT2_STATUS_OK);
+        CHECK(fix.combat.password_target_open);
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.password_target_open);
         /* Door (173,42) bit_index 0x264: byte +0x4C mask 0x08. */
         CHECK((fix.save.bytes[YT2_SAVE_WORLD_TABLE_OFFSET + 0x4Cu] & 0x08u) ==
               0u);
+        test_formal_free(&fix);
+    }
+
+    /* Specials (fn_1B3D6): scout viewpoint, potion cell gate,
+       patience gate, +5000 nuore, combine.  Driven via quick-access
+       right-click (fn_1789B -> fn_19B42 tail). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        /* Scout (595=0x253): viewpoint jumps, next key restores. */
+        party->pool[0].id = 0x253u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x253u;
+        fix.combat.quick_access[0].count = 1u;
+        party->x = 161u;
+        party->y = 31u;
+        party->facing = 0x4000u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.scout_active);
+        CHECK(party->x == 0x154u && party->y == 0x63u);
+        CHECK(party->facing == 0x8000u);
+        CHECK(yt2_combat_key(&fix.combat, 'x', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(!fix.combat.scout_active);
+        CHECK(party->x == 161u && party->y == 31u);
+        CHECK(party->facing == 0x4000u);
+        /* Patience (0x246 without quest 177): item kept. */
+        party->pool[0].id = 0x246u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x246u;
+        fix.combat.quick_access[0].count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 0x246u);
+        /* With quest 177: +5000 nuore, consumed. */
+        yt2_party_quest_set(party, 177u);
+        party->nuore[0] = party->nuore[1] = party->nuore[2] =
+            party->nuore[3] = 0u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 0u);
+        CHECK(party->nuore[2] == 0x50u && party->nuore[3] == 0u);
+        /* Combine (0x2C8): missing parts refuse, complete set
+           consumes all and carries 0x258. */
+        party->pool[0].id = 0x2C8u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x2C8u;
+        fix.combat.quick_access[0].count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 0x2C8u);
+        party->pool[1].id = 0x254u;
+        party->pool[1].count = 1u;
+        party->pool[2].id = 0x255u;
+        party->pool[2].count = 1u;
+        party->pool[3].id = 0x256u;
+        party->pool[3].count = 1u;
+        party->pool[4].id = 0x257u;
+        party->pool[4].count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 0u && party->pool[1].id == 0u);
+        CHECK(fix.combat.chest_carried == 0x258u);
+        /* Potion 0x258 cell gate: wrong cell refuses, right cell
+           consumes and sets quest 72. */
+        fix.combat.chest_carried = 0u;
+        party->pool[0].id = 0x258u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 0x258u;
+        fix.combat.quick_access[0].count = 1u;
+        party->x = 161u;
+        party->y = 31u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 0x258u);
+        party->x = 0x68u;
+        party->y = 0x6Eu;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(party->pool[0].id == 0u);
+        CHECK(yt2_party_quest_test(party, 72u));
         test_formal_free(&fix);
     }
 
@@ -3766,6 +3976,38 @@ int test_combat(void)
             }
             CHECK(gold_now == 9999u - cost);
         }
+        test_formal_free(&fix);
+    }
+    /* Password door (fn_19A3D): Blank Key (578) targeting at the
+       dest-170 entry sets quest word3 bit 0x1000. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->x = 164u;
+        party->y = 40u;
+        party->facing = 0x2000u;
+        party->pool[0].id = 578u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 578u;
+        fix.combat.quick_access[0].count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.password_target_open);
+        CHECK(fix.combat.password_target_kind == 1);
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.password_target_open);
+        CHECK((party->quest_flags[3] & 0x1000u) != 0u);
         test_formal_free(&fix);
     }
     return test_failures == 0;

@@ -4711,12 +4711,6 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: build OK; unit tests pass through the camp slice.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
-
-- 2026-12-11 - Spell selection uses the learned level and available slots; bolt
-  strikes apply to the selected targets.
-
-- 2026-12-11 - Dialogue purchases charge the specified purse or item; failed
-  payment leaves the record unapplied.
 - 2026-12-09 — M8/B2 dialogue idle-glitch fix: dialogue (and the
   picker/cast/transport/transfer/stairs modals) flashed for one
   frame then vanished: tool_play's idle loop did not list them in
@@ -4764,6 +4758,25 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     live dialogue probe unchanged.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 fn_19B42 specials + password targeting:
+  implemented the fn_1B3D6 tail (scout viewpoint with key
+  restore, cell-gated potion 0x258, combine 0x2C8, music 0x26D,
+  patience/+5000/double/formal-585 0x246-249) and the fn_199A8
+  target wait shared by keyring use (fn_19CD2) and password
+  doors (fn_19A3D, E01D gate). Dispatch tail fixed to B1 order
+  (transfer tests the param-row word, not the def index word).
+  Unit tests cover scout/restore, patience, +5000, combine and
+  the potion cell gate; keyring tests now drive the target click.
+  - Gates: `yt2p-tests: OK`, `port-combat/cancel/input: OK`,
+    live-chest OK.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
+
+- 2026-12-11 - Spell selection uses the learned level and available slots; bolt
+  strikes apply to the selected targets.
+
+- 2026-12-11 - Dialogue purchases charge the specified purse or item; failed
+  payment leaves the record unapplied.
 
 - 2026-12-11 - M8/B2 intro gate against a fresh B1 log (menu div/countdown):
   - **fresh reference**: `build/c/yt2game --ticks 9000 --present-log`

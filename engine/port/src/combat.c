@@ -279,6 +279,14 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->dialogue_picker_translate = 0;
     combat->dialogue_picker_itemuse = 0;
     combat->dialogue_picker_item = 0u;
+    combat->password_target_open = 0;
+    combat->password_target_item = 0u;
+    combat->password_target_kind = 0;
+    combat->scout_active = 0;
+    combat->scout_x = 0u;
+    combat->scout_y = 0u;
+    combat->scout_facing = 0u;
+    combat->scout_tf_flags = 0u;
     combat->dialogue_picker_pack_member = 0u;
     combat->map_use_item = 0u;
     combat->dialogue_pending_npc = 0u;
@@ -5135,11 +5143,50 @@ static void combat_pack_message(yt2_combat *combat,
 /* fn_19CD2 keyring use: facing-door record (party cell first per
    fn_11A11, then the neighbor), keyring match, unlock + restamp.
    Formal attempts buzz. */
-static void combat_keyring_use(yt2_combat *combat, unsigned int id,
-                               const uint8_t *row,
-                               yt2_room_present_fn present, void *context)
+/* fn_199A8 target wait (shared by fn_19CD2 keyring use and the
+   fn_19A3D password doors): paint the item name, then wait for a
+   viewport left-click or ESC.  Resolution is per kind. */
+static int combat_password_target_begin(yt2_combat *combat, int kind,
+                                        unsigned int id,
+                                        yt2_room_present_fn present,
+                                        void *context)
+{
+    combat_item_name_side_panel(combat, id);
+    /* Latch like the resolve: the name paint presents itself and
+       must survive the session layer's post-click repaint. */
+    combat->member_page = 1;
+    combat->password_target_open = 1;
+    combat->password_target_item = id;
+    combat->password_target_kind = kind;
+    if (present != NULL) {
+        present(context);
+    }
+    return 1;
+}
+
+static int combat_password_target_key(yt2_combat *combat,
+                                      unsigned int ascii,
+                                      yt2_room_present_fn present,
+                                      void *context)
+{
+    if (ascii == 0x1Bu) {
+        combat->password_target_open = 0;
+        /* fn_19CD2 ESC tail: fn_06EA4 wipes the name panel. */
+        chest_side_panel_clear(combat, 1);
+        combat->room->f505e &= (uint16_t)~0x100u;
+        combat->chest_side_panel_lines = 0u;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    return YT2_STATUS_OK;
+}
+
+static void combat_keyring_resolve(yt2_combat *combat,
+                                   yt2_room_present_fn present,
+                                   void *context)
 {
     yt2_party *party = combat->room->party;
+    const uint8_t *def = NULL;
+    const uint8_t *row = NULL;
     uint16_t words[13];
     int locked_path = 0;
     int open_bit = 0;
@@ -5149,13 +5196,7 @@ static void combat_keyring_use(yt2_combat *combat, unsigned int id,
     int nx;
     int ny;
 
-    if ((combat->room->f5064 & 0x1000u) != 0u) {
-        combat_sfx(combat, 3u);
-        if (present != NULL) {
-            present(context);
-        }
-        return;
-    }
+    (void)combat_item(combat, combat->password_target_item, &def, &row);
     if (yt2_room_door_record(combat->room, party->x, party->y, words,
                              &locked_path, &open_bit)) {
         found = 1;
@@ -5174,9 +5215,7 @@ static void combat_keyring_use(yt2_combat *combat, unsigned int id,
     }
     if (!found) {
         combat_sfx(combat, 3u);
-        if (present != NULL) {
-            present(context);
-        }
+        (void)yt2_combat_repaint(combat, present, context);
         return;
     }
     if (open_bit) {
@@ -5208,10 +5247,107 @@ static void combat_keyring_use(yt2_combat *combat, unsigned int id,
             combat_lock_info(combat, member, words[0], words[1]);
         }
     }
-    (void)id;
-    if (present != NULL) {
-        present(context);
+    (void)yt2_combat_repaint(combat, present, context);
+}
+
+static void combat_keyring_use(yt2_combat *combat, unsigned int id,
+                               const uint8_t *row,
+                               yt2_room_present_fn present, void *context)
+{
+    (void)row;
+    if ((combat->room->f5064 & 0x1000u) != 0u) {
+        combat_sfx(combat, 3u);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
     }
+    (void)combat_password_target_begin(combat, 0, id, present, context);
+}
+
+/* fn_19A3D resolution (after fn_199A8): party-cell else facing
+   entry, E01D password gate on 0x2000 entries. */
+static void combat_password_resolve(yt2_combat *combat,
+                                    yt2_room_present_fn present,
+                                    void *context)
+{
+    yt2_party *party = combat->room->party;
+    uint16_t flags = 0u;
+    uint16_t dest = 0u;
+    uint16_t stamp = 0u;
+    unsigned int bank_word = 0u;
+    uint16_t mask = 0u;
+    unsigned int dialog = 0u;
+    int message_only = 0;
+    const char *answer = NULL;
+    int found;
+    int unlocked;
+    static const uint16_t need_items[4] = {578u, 579u, 580u, 581u};
+    static const uint16_t need_dests[4] = {170u, 172u, 174u, 176u};
+    unsigned int need_item = 0u;
+
+    found = yt2_room_door_entry_at(combat->room, party->x, party->y,
+                                    &flags, &dest);
+    if (!found) {
+        int nx;
+        int ny;
+
+        combat_facing_neighbor(party, &nx, &ny);
+        if (nx >= 0 && ny >= 0) {
+            found = yt2_room_door_entry_at(combat->room,
+                                           (unsigned int)nx,
+                                           (unsigned int)ny, &flags,
+                                           &dest);
+        }
+    }
+    if (!found || (flags & 0x2000u) == 0u ||
+        !yt2_dialogue_transfer_password(dest, &bank_word, &mask, &dialog,
+                                        &message_only, &answer)) {
+        (void)yt2_combat_repaint(combat, present, context);
+        return;
+    }
+    for (unsigned int i = 0u; i < 4u; i++) {
+        if (dest == need_dests[i]) {
+            need_item = need_items[i];
+        }
+    }
+    unlocked = bank_word < YT2_QUEST_FLAG_WORDS &&
+               (party->quest_flags[bank_word] & mask) != 0u;
+    if (!unlocked && need_item != 0u &&
+        need_item == combat->password_target_item &&
+        bank_word < YT2_QUEST_FLAG_WORDS) {
+        party->quest_flags[bank_word] =
+            (uint16_t)(party->quest_flags[bank_word] | mask);
+        combat_dialogue_save_party(combat);
+        unlocked = 1;
+    }
+    chest_set_side_panel(combat, unlocked ? "UNLOCKED" : "LOCKED",
+                         CHEST_SIDE_PANEL_COLOR, NULL, 0u, NULL, 0u);
+    (void)stamp;
+    (void)yt2_combat_repaint(combat, present, context);
+}
+
+static int combat_password_target_click(yt2_combat *combat, int x, int y,
+                                        int right,
+                                        yt2_room_present_fn present,
+                                        void *context)
+{
+    /* fn_199A8: only a left press inside the viewport proceeds. */
+    if (right || x < 8 || x > 231 || y < 8 || y > 143) {
+        return YT2_STATUS_OK;
+    }
+    combat->password_target_open = 0;
+    /* The resolve presents its side-panel receipt itself
+       (UNLOCKED/LOCKED); latch member_page so the session layer's
+       post-click repaint does not wipe it (B1 fn_199A8 returns to
+       the poll with no gather). */
+    combat->member_page = 1;
+    if (combat->password_target_kind == 0) {
+        combat_keyring_resolve(combat, present, context);
+    } else {
+        combat_password_resolve(combat, present, context);
+    }
+    return YT2_STATUS_OK;
 }
 
 /* fn_1C09C pickup: key items 0x21..0x2E accrue keyring bits when
@@ -5234,6 +5370,243 @@ static void combat_keyring_add(yt2_combat *combat, unsigned int id,
 
 /* fn_19B42 item use (called from the pack right-press examine path
    for plain items: def word2 bits 8/0x10 clear, loc_08A7A). */
+/* sub_1B869 scout tail: restore the viewpoint saved at entry. */
+static void combat_scout_restore(yt2_combat *combat,
+                                 yt2_room_present_fn present, void *context)
+{
+    yt2_party *party = combat->room->party;
+
+    party->x = combat->scout_x;
+    party->y = combat->scout_y;
+    party->facing = combat->scout_facing;
+    party->transfer_flags = combat->scout_tf_flags;
+    combat->scout_active = 0;
+    combat->chest_compass_fresh = 1u;
+    yt2_room_relocate(combat->room);
+    (void)yt2_combat_repaint(combat, present, context);
+}
+
+static unsigned int combat_count_item(yt2_combat *combat, unsigned int id)
+{
+    yt2_party *party = combat->room->party;
+    unsigned int count = 0u;
+
+    for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+        if (party->pool[i].id == id) {
+            count += party->pool[i].count;
+        }
+    }
+    for (unsigned int a = 0u; a < YT2_PARTY_ASSIGNED_MAX; a++) {
+        unsigned int slot = party->assigned[a];
+        yt2_character *member;
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[slot - 1u];
+        for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
+            if (member->pack[i].id == id) {
+                count += member->pack[i].count;
+            }
+        }
+        for (unsigned int i = 0u; i < YT2_EQUIPMENT_SLOTS; i++) {
+            if (member->equipment[i].id == id) {
+                count += member->equipment[i].count;
+            }
+        }
+    }
+    combat_flush_staged(combat);
+    count += yt2_party_bag_count(party, combat->items,
+                                 combat->paperdoll.store_base,
+                                 combat->paperdoll.store_size, id);
+    return count;
+}
+
+static void combat_special_text_repaint(yt2_combat *combat,
+                                        const char *line0, const char *line1,
+                                        const char *line2,
+                                        yt2_room_present_fn present,
+                                        void *context)
+{
+    chest_set_side_panel(combat, line0, 0x0Fu, line1, 0x0Fu, line2, 0x0Fu);
+    (void)yt2_combat_repaint(combat, present, context);
+}
+
+/* sub_125C7: the mapping-skill refusal (fn_1217B/fn_123E9 tier
+   gates paint it instead of opening the overhead map). */
+int yt2_combat_skill_fail_text(yt2_combat *combat,
+                               yt2_room_present_fn present, void *context)
+{
+    chest_set_side_panel(combat, "YOUR SKILL", 0x8Au,
+                         "NOT HIGH", 0x8Au, "ENOUGH", 0x8Au);
+    return yt2_combat_repaint(combat, present, context);
+}
+
+/* fn_1B3D6 specials (per-id subs; dispatch from fn_19B42 tail). */
+static void combat_specials_use(yt2_combat *combat, unsigned int id,
+                                yt2_room_present_fn present, void *context)
+{
+    yt2_party *party = combat->room->party;
+
+    if (id == 0x253u) {
+        /* sub_1B869: scout viewpoint, restored on the next key. B1
+           reaches it after the pack loop exits (loc_08A7A), so the
+           pack pane is already closed over the scout vista. */
+        if (combat->pack_open != 0u) {
+            (void)combat_pack_close(combat, 0u, present, context);
+        }
+        combat->scout_x = party->x;
+        combat->scout_y = party->y;
+        combat->scout_facing = party->facing;
+        combat->scout_tf_flags = party->transfer_flags;
+        party->transfer_flags =
+            (uint16_t)((party->transfer_flags & ~7u) | 1u);
+        party->x = 0x154u;
+        party->y = 0x63u;
+        party->facing = 0x8000u;
+        combat->chest_compass_fresh = 1u;
+        yt2_room_relocate(combat->room);
+        combat->scout_active = 1;
+        (void)yt2_combat_repaint(combat, present, context);
+        return;
+    }
+    if (id == 0x258u) {
+        /* sub_1B4C8: the potion works only at the marked cell. */
+        if (party->x == 0x68u && party->y == 0x6Eu) {
+            combat_sfx(combat, 14u);
+            (void)combat_transfer_consume(combat, id);
+            yt2_party_quest_set(party, 72u);
+            combat_dialogue_save_party(combat);
+            combat_special_text_repaint(combat, "THE POTION", "WORKED",
+                                        "SUCCESSFULLY", present, context);
+        } else {
+            combat_special_text_repaint(combat, "YOU CAN NOT", "USE THAT",
+                                        "HERE!", present, context);
+        }
+        return;
+    }
+    if (id == 0x2C8u) {
+        /* sub_1B719 combine: 0x254..0x257 consumed, carried = 0x258. */
+        static const uint16_t needs[4] = {0x254u, 0x255u, 0x256u, 0x257u};
+
+        for (unsigned int i = 0u; i < 4u; i++) {
+            if (combat_count_item(combat, needs[i]) == 0u) {
+                combat_special_text_repaint(combat, "YOU DON'T",
+                                            "HAVE ALL OF", "THE ITEMS!",
+                                            present, context);
+                return;
+            }
+        }
+        combat_sfx(combat, 7u);
+        for (int i = 3; i >= 0; i--) {
+            (void)combat_transfer_consume(combat, needs[i]);
+        }
+        (void)combat_transfer_consume(combat, id);
+        combat->chest_carried = 0x258u;
+        combat_dialogue_save_party(combat);
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (id >= 0x242u && id <= 0x245u) {
+        (void)combat_password_target_begin(combat, 1, id, present, context);
+        return;
+    }
+    if (id == 0x26Du) {
+        party->music_id = 8u;
+        if (present != NULL) {
+            present(context);
+        }
+        return;
+    }
+    if (id >= 0x246u && id <= 0x249u) {
+        if (!yt2_party_quest_test(party, 177u)) {
+            combat_special_text_repaint(combat, "PATIENCE IS", "A VIRTUE.",
+                                        NULL, present, context);
+            return;
+        }
+        if (id == 0x246u) {
+            combat_sfx(combat, 7u);
+            (void)combat_transfer_consume(combat, id);
+            combat_cast_bcd_set(party->nuore,
+                                combat_cast_bcd_value(party->nuore) + 5000u);
+            combat_dialogue_save_party(combat);
+            combat_special_text_repaint(combat, "+5,000", "NUORE", NULL,
+                                        present, context);
+            return;
+        }
+        if (id == 0x247u) {
+            combat_sfx(combat, 7u);
+            (void)combat_transfer_consume(combat, id);
+            combat_cast_bcd_set(party->ore,
+                                combat_cast_bcd_value(party->ore) + 5000u);
+            combat_dialogue_save_party(combat);
+            combat_special_text_repaint(combat, "+5,000", "MAGIC ORE", NULL,
+                                        present, context);
+            return;
+        }
+        if (id == 0x248u) {
+            /* sub_1B634 double: hp/mp doubled, staged roll damage. */
+            unsigned int roll;
+
+            combat_special_text_repaint(combat, "2 X HEALTH", "2 X MAGIC",
+                                        NULL, present, context);
+            (void)combat_transfer_consume(combat, id);
+            for (unsigned int i = 0u; i < YT2_COMBAT_DAMAGE_SLOTS; i++) {
+                combat->damage_slots[i].effect = 0u;
+                combat->damage_slots[i].member = -1;
+                combat->damage_slots[i].status = 0u;
+                combat->damage_slots[i].amount = 0u;
+                combat->damage_slots[i].aux = 0u;
+                combat->damage_slots[i].staged = 0;
+            }
+            roll = yt2_create_rand(&combat->room->rng_seed,
+                                   combat->room->time_word, 3u);
+            for (unsigned int i = 0u; i < 4u; i++) {
+                unsigned int slot = party->assigned[i];
+                yt2_character *member;
+                yt2_combat_damage *dmg;
+
+                if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+                    continue;
+                }
+                member = &party->roster[slot - 1u];
+                member->status =
+                    (uint16_t)(member->status & 0x3Fu);
+                member->current.combat.hit_points =
+                    (uint16_t)(member->maximum.combat.hit_points * 2u);
+                member->current.combat.magic_points =
+                    (uint16_t)(member->maximum.combat.magic_points * 2u);
+                dmg = &combat->damage_slots[i];
+                dmg->effect = 3u;
+                dmg->member = (int)i;
+                dmg->amount = (uint16_t)roll;
+                dmg->staged = 1;
+                combat_rederive(combat, member);
+            }
+            yt2_room_update_skill_flags(party);
+            combat_apply_damage(combat, present, context);
+            combat_dialogue_save_party(combat);
+            return;
+        }
+        /* 0x249 formal kill (sub_1B6E9): quest-gated, formal only. */
+        if ((combat->room->f5064 & 0x1000u) == 0u) {
+            combat_special_text_repaint(combat, "PATIENCE IS", "A VIRTUE.",
+                                        NULL, present, context);
+            return;
+        }
+        (void)combat_transfer_consume(combat, id);
+        if (combat->target >= 0 && combat->target < 3) {
+            combat->room->near_objects[combat->target].hp = 0u;
+        }
+        quick_access_paint(combat);
+        if (present != NULL) {
+            present(context);
+        }
+    }
+}
+
 static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
                             unsigned int id, yt2_room_present_fn present,
                             void *context)
@@ -5299,8 +5672,9 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         combat_keyring_use(combat, id, row, present, context);
         return;
     }
-    if (id >= 0x12u && id <= 0x1Du) {
-        /* Potions (fn_1AFF2 drink path, param-row word0 &2). */
+    if ((id >= 0x12u && id <= 0x1Du) || id == 0x240u) {
+        /* Potions (fn_1AFF2 drink path, param-row word0 &2);
+           v_5162 (576) joins the range in B1. */
         if (row != NULL && (combat_read16(row) & 2u) != 0u) {
             combat->dialogue_picker_open = 1;
             combat->dialogue_picker_itemuse = 1;
@@ -5323,8 +5697,11 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         }
         return;
     }
-    if ((combat_read16(def) & 4u) != 0u) {
-        /* Transfer items (fn_1DC44): the door-transfer attempt. */
+    /* Weapon-use (fn_1C64A), spell items (fn_1DC94) and lore
+       (fn_1BBF0) gates sit here in B1's order; they follow. */
+    if (row != NULL && (combat_read16(row) & 4u) != 0u) {
+        /* Transfer items (fn_1DC44): the door-transfer attempt
+           (param-row word0 bit 2, loc_19CAC). */
         int paint = 0;
 
         if ((combat->room->f5064 & 0x1000u) != 0u) {
@@ -5338,8 +5715,8 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         }
         return;
     }
-    /* Spell items (fn_1DC94), lore (fn_1BBF0), specials (fn_1B3D6)
-       and the remaining fn_19B42 fallthroughs stay deferred/silent. */
+    /* Specials (fn_1B3D6): per-id subs, the dispatch tail. */
+    combat_specials_use(combat, id, present, context);
 }
 
 /* Pack SPACEBAR modes (loc_08C97): sell 0x10 / enhance 8 / repair 4. */
@@ -11267,6 +11644,14 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
     }
     room = combat->room;
     combat->member_page = 0;
+    if (combat->scout_active) {
+        /* sub_1B869 WaitKey tail: any key restores the viewpoint. */
+        combat_scout_restore(combat, present, context);
+        return YT2_STATUS_OK;
+    }
+    if (combat->password_target_open) {
+        return combat_password_target_key(combat, ascii, present, context);
+    }
     if (combat->sheet_open != 0u) {
         /* The sheet owns input (B1's loc_096C0 loop); ESC and C
            close, everything else re-polls. */
@@ -12214,6 +12599,14 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
         return YT2_STATUS_ERROR;
     }
     combat->member_page = 0;
+    if (combat->scout_active) {
+        combat_scout_restore(combat, present, context);
+        return YT2_STATUS_OK;
+    }
+    if (combat->password_target_open) {
+        return combat_password_target_click(combat, x, y, right, present,
+                                            context);
+    }
     if (combat->sheet_open != 0u) {
         return combat_sheet_click(combat, x, y, right, present, context);
     }

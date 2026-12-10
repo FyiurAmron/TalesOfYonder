@@ -685,6 +685,26 @@ static unsigned int room_door_check(yt2_room *room, unsigned int x,
     return 5u;
 }
 
+int yt2_room_door_entry_at(const yt2_room *room, unsigned int x,
+                           unsigned int y, uint16_t *flags,
+                           uint16_t *data)
+{
+    uint16_t local_flags = 0u;
+    uint16_t local_data = 0u;
+    int found;
+
+    if (flags == NULL) {
+        flags = &local_flags;
+    }
+    if (data == NULL) {
+        data = &local_data;
+    }
+    *flags = 0u;
+    *data = 0u;
+    found = room_door_at(room, x, y, flags, data);
+    return found;
+}
+
 unsigned int yt2_room_door_check(yt2_room *room, unsigned int x,
                                  unsigned int y, uint16_t *stamp)
 {

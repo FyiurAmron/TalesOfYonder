@@ -317,6 +317,13 @@ int yt2_room_door_record(const yt2_room *room, unsigned int x,
                          int *locked_path, int *open_bit);
 int yt2_room_door_unlock(yt2_room *room, unsigned int x, unsigned int y);
 
+/* Raw map door entry at a cell (fn_11A11): flags word (ef) and
+   data word (ed; the E01D password destination on 0x2000
+   entries).  Returns 1 when an entry sits at the cell. */
+int yt2_room_door_entry_at(const yt2_room *room, unsigned int x,
+                           unsigned int y, uint16_t *flags,
+                           uint16_t *data);
+
 /* Camp eligibility (sub_0EB80 + fn_0A111): nonzero when the party
    may rest here (no toll-transfer bit, view column 46 object not
    in the blocked set, current cell not a step-action cell). */
@@ -357,6 +364,13 @@ int yt2_room_door_record(const yt2_room *room, unsigned int x,
                          unsigned int y, uint16_t words[13],
                          int *locked_path, int *open_bit);
 int yt2_room_door_unlock(yt2_room *room, unsigned int x, unsigned int y);
+
+/* Raw map door entry at a cell (fn_11A11): flags word (ef) and
+   data word (ed; the E01D password destination on 0x2000
+   entries).  Returns 1 when an entry sits at the cell. */
+int yt2_room_door_entry_at(const yt2_room *room, unsigned int x,
+                           unsigned int y, uint16_t *flags,
+                           uint16_t *data);
 
 /* Camp eligibility (sub_0EB80 + fn_0A111): nonzero when the party
    may rest here (no toll-transfer bit, view column 46 object not

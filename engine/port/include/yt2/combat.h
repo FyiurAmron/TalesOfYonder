@@ -309,6 +309,14 @@ typedef struct yt2_combat {
     int dialogue_picker_itemuse; /* picker is a potion/scroll target */
     unsigned int dialogue_picker_item;
     unsigned int dialogue_picker_pack_member;
+    int password_target_open; /* fn_199A8 target wait (keyring/password) */
+    unsigned int password_target_item;
+    int password_target_kind; /* 0 keyring (fn_19CD2), 1 password (fn_19A3D) */
+    int scout_active;         /* sub_1B869 viewpoint held until a key */
+    uint16_t scout_x;
+    uint16_t scout_y;
+    uint16_t scout_facing;
+    uint16_t scout_tf_flags;
     unsigned int map_use_item; /* 30/31 pending map modal (tool_play) */
     unsigned int dialogue_pending_npc; /* speaker!=0 open awaiting pick */
     int dialogue_riddle_open;

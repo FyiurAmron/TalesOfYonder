@@ -1616,6 +1616,17 @@ static void session_key(play_state *state, const yt2_input_event *event,
         /* Main-loop dispatch (tbl_KeyDispatch/tbl_ScanDispatch): arrows
            move, D opens the in-game menu, R opens the game menu (unported),
            everything else is silent (loc_00817 ignores ESC/Q/junk). */
+        if (state->have_combat && state->combat.password_target_open) {
+            /* fn_199A8 target wait owns keys: ESC cancels, the rest
+               re-poll (combat_password_target_key). */
+            if (yt2_combat_key(&state->combat, session_ascii(event),
+                               explore_present,
+                               state) == YT2_STATUS_OK) {
+                explore_flush_save(state);
+            }
+            session_drain_sfx(state);
+            return;
+        }
         if (state->have_combat && (state->combat.sheet_open != 0u ||
                                    state->combat.pack_open != 0u)) {
             /* The sheet/pack UI owns input (B1 loc_096C0/fn_08763):
@@ -1872,13 +1883,27 @@ static void session_key(play_state *state, const yt2_input_event *event,
                                ascii == 'K' ? 47u : 7u;
             unsigned int flags = state->room.party->explore_flags;
 
-            if (ascii == 'M' && (flags & 0x0200u) == 0u) {
-                return;
-            }
-            if (ascii == 'W' && (flags & 0x0100u) == 0u) {
-                return;
-            }
             if (yt2_party_find_map(state->room.party, map) == 0u) {
+                uint16_t *cell_id = NULL;
+                uint16_t *cell_count = NULL;
+                unsigned int member_slot = 0u;
+
+                /* fn_0CE82 container leg: bagged maps/keys count. */
+                if (!yt2_party_bag_find(
+                        state->room.party, &state->items,
+                        state->combat.paperdoll.store_base,
+                        state->combat.paperdoll.store_size, map,
+                        &cell_id, &cell_count, &member_slot)) {
+                    return;
+                }
+            }
+            if ((ascii == 'M' && (flags & 0x0200u) == 0u) ||
+                (ascii == 'W' && (flags & 0x0100u) == 0u)) {
+                /* fn_1217B/fn_123E9 tier gate: sub_125C7 paints the
+                   refusal instead of opening the overhead map. */
+                yt2_combat_skill_fail_text(&state->combat, explore_present,
+                                           state);
+                session_drain_sfx(state);
                 return;
             }
             if (ascii == 'K' || ascii == 'T') {
@@ -2000,9 +2025,11 @@ static void session_click(play_state *state, int x, int y, int right,
                block like the key path before the file flush. */
             yt2_party_write(state->save.bytes + YT2_SAVE_PARTY_OFFSET,
                             YT2_SAVE_PARTY_SIZE, state->room.party);
-            if (state->combat.member_page) {
-                /* Inspect pages present themselves; a repaint
-                   would wipe the page (B1 paints through). */
+            if (state->combat.member_page ||
+                state->combat.password_target_open) {
+                /* Inspect pages and the fn_199A8 target wait present
+                   themselves; a repaint would wipe the page/name
+                   (B1 paints through). */
                 state->combat.member_page = 0;
                 explore_flush_save(state);
                 *dirty = 1;
@@ -2557,6 +2584,7 @@ static int run_session(play_state *state, yt2_folder_out *out,
                   state->combat.dialogue_picker_open ||
                   state->combat.cast_open ||
                   state->combat.transport_info_open ||
+                  state->combat.password_target_open ||
                   state->combat.transfer_open ||
                   state->combat.stairs_show));
             /* The room ticks its own clock/sky/rotation countdowns.
