@@ -4817,6 +4817,14 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
   - Gates: `yt2p-tests: OK`, `port-combat: OK`.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-09 — M8/B2 ground drops (fn_0A444): viewport clicks
+  with a carried item now open the dialog-4 confirm (validity
+  gate fn_15A56; YES flushes container contents and clears the
+  cursor, NO/right-click keeps it), in explore and over the
+  chest modal. Unit-tested both branches.
+  - Gates: `yt2p-tests: OK`, `port-combat: OK`.
+  - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
+    `c3bdd3054e55a1e0b57c9780654dc982`.
 
 - 2026-12-11 - Spell selection uses the learned level and available slots; bolt
   strikes apply to the selected targets.

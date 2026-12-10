@@ -3899,6 +3899,41 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Ground drop (fn_0A444): viewport click with a carried item
+       opens dialog 4; YES clears the cursor, NO keeps it. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        fix.combat.chest_cursor = 1u;
+        fix.combat.chest_carried = 175u;
+        fix.combat.chest_carried_count = 1u;
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.drop_confirm_open);
+        CHECK(yt2_combat_click(&fix.combat, 250, 134, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.drop_confirm_open);
+        CHECK(fix.combat.chest_carried == 175u);
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.drop_confirm_open);
+        CHECK(yt2_combat_click(&fix.combat, 250, 122, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.drop_confirm_open);
+        CHECK(fix.combat.chest_cursor == 0u);
+        CHECK(fix.combat.chest_carried == 0u);
+        test_formal_free(&fix);
+    }
+
     /* flags3 solver tail (loc_1D527): HOLY RAIN (f3&4, w84 80 ->
        -48), TREMOR (f3&2, w84 290 -> -174) and TURBULENT
        ATMOSPHERE (f3&1, w84 450 -> -270) all land on the engaged

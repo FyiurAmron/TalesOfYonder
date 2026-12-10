@@ -327,6 +327,7 @@ typedef struct yt2_combat {
     int picker_statleg; /* picker is an fn_1AEAE stat-leg use */
     unsigned int picker_lore_record_id;
     uint16_t picker_lore_row_word2;
+    int drop_confirm_open; /* fn_0A444 dialog-4 ground-drop confirm */
     int lore_open; /* fn_1BBF0 pager live */
     uint32_t lore_off;
     unsigned int lore_avail;

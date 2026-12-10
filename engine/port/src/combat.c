@@ -306,6 +306,7 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->picker_weapon_ax_base = 0u;
     combat->weapon_saved_member = 0u;
     combat->picker_statleg = 0;
+    combat->drop_confirm_open = 0;
     combat->picker_lore_record_id = 0u;
     combat->picker_lore_row_word2 = 0u;
     combat->lore_open = 0;
@@ -3222,7 +3223,7 @@ static int combat_repaint_impl(yt2_combat *combat,
         yt2_text_draw(combat->surface, 240, 120, "USE ITEM?", 0x8Au);
         yt2_text_draw(combat->surface, 240, 132, "LEARN SPELL?", 0x8Au);
     }
-    if (combat->cast_cursor_confirm) {
+    if (combat->cast_cursor_confirm || combat->drop_confirm_open) {
         /* Dialog 4 (cursor drop confirm) over the side panel. */
         yt2_text_draw(combat->surface, 240, 96, "DO YOU WANT", 0x8Au);
         yt2_text_draw(combat->surface, 240, 102, "TO DROP THAT", 0x8Au);
@@ -6404,6 +6405,232 @@ static int combat_spell_choice_click(yt2_combat *combat, int x, int y,
     return YT2_STATUS_OK;
 }
 
+/* fn_0A444 ground drop: validity gate (fn_15A56), then the
+   dialog-4 confirm.  YES flushes container contents and clears
+   the cursor (no ground spawn exists on the asm path). */
+/* fn_15A56: locked when the carried item's def flag 1 is set, or
+   any item nested in its container stores (depth <= 3) has it. */
+static int combat_bag_locked_scan(yt2_combat *combat,
+                                  unsigned int store_index,
+                                  unsigned int depth)
+{
+    size_t base = (size_t)store_index * YT2_SAVE_STORE_SIZE;
+    const uint8_t *store;
+
+    if (combat->paperdoll.store_base == NULL ||
+        base + YT2_SAVE_STORE_SIZE > combat->paperdoll.store_size) {
+        return 0;
+    }
+    store = combat->paperdoll.store_base + base;
+    for (unsigned int i = 0u; i < YT2_CONTAINER_CELLS; i++) {
+        uint16_t cid = combat_read16(store + 2u + i * 4u);
+        const uint8_t *cdef = NULL;
+        uint16_t flags;
+
+        if (cid == 0u) {
+            continue; /* B1 scans past holes (sub_15AD5) */
+        }
+        if (combat_item(combat, cid, &cdef, NULL) != YT2_STATUS_OK ||
+            cdef == NULL) {
+            continue;
+        }
+        flags = combat_read16(cdef + 12u);
+        if ((flags & 1u) != 0u) {
+            return 1;
+        }
+        if (depth < 3u && (flags & 0x2000u) != 0u &&
+            combat_bag_locked_scan(
+                combat, combat_read16(store + 4u + i * 4u), depth + 1u)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* fn_0A35A ground-drop container flush (sub_0A412/sub_0A3E6):
+   every store in the dropped bag's chain (the bag's own store,
+   each nested container's store, each store nested in those,
+   depth <= 3) is overwritten with a zeroed record whose head
+   word links it onto the free-store list (B1 v_95FF), in flush
+   order innermost-first: grandchild stores in cell order, then
+   the child store, then the bag's own store last, which becomes
+   the new free-list head.  Contents are not spawned anywhere
+   (no ground-spawn leg on this path); the freed stores are what
+   later allocations reuse (fn_16532). */
+static uint8_t *combat_bag_store_at(yt2_combat *combat,
+                                    unsigned int store_index)
+{
+    size_t base = (size_t)store_index * YT2_SAVE_STORE_SIZE;
+
+    if (combat->paperdoll.store_base == NULL ||
+        base + YT2_SAVE_STORE_SIZE > combat->paperdoll.store_size) {
+        return NULL;
+    }
+    return combat->paperdoll.store_base + base;
+}
+
+static void combat_bag_store_release(yt2_combat *combat,
+                                     unsigned int store_index)
+{
+    uint8_t *store = combat_bag_store_at(combat, store_index);
+    uint16_t head = 0u;
+
+    if (store == NULL) {
+        return;
+    }
+    if (combat->paperdoll.store_free != NULL) {
+        head = *combat->paperdoll.store_free;
+    }
+    memset(store, 0, YT2_SAVE_STORE_SIZE);
+    combat_write16(store, head);
+    if (combat->paperdoll.store_free != NULL) {
+        *combat->paperdoll.store_free = (uint16_t)store_index;
+    }
+}
+
+static void combat_bag_drop_flush(yt2_combat *combat,
+                                  unsigned int store_index)
+{
+    uint8_t level1[YT2_SAVE_STORE_SIZE];
+    uint8_t level2[YT2_SAVE_STORE_SIZE];
+    const uint8_t *store = combat_bag_store_at(combat, store_index);
+
+    memset(level1, 0, sizeof(level1));
+    if (store != NULL) {
+        memcpy(level1, store, sizeof(level1));
+    }
+    for (unsigned int i = 0u; i < YT2_CONTAINER_CELLS; i++) {
+        uint16_t cid = combat_read16(level1 + 2u + i * 4u);
+        const uint8_t *cdef = NULL;
+        unsigned int nested;
+        const uint8_t *nstore;
+
+        if (cid == 0u ||
+            combat_item(combat, cid, &cdef, NULL) != YT2_STATUS_OK ||
+            cdef == NULL ||
+            (combat_read16(cdef + 12u) & 0x2000u) == 0u) {
+            continue;
+        }
+        nested = combat_read16(level1 + 4u + i * 4u);
+        memset(level2, 0, sizeof(level2));
+        nstore = combat_bag_store_at(combat, nested);
+        if (nstore != NULL) {
+            memcpy(level2, nstore, sizeof(level2));
+        }
+        for (unsigned int j = 0u; j < YT2_CONTAINER_CELLS; j++) {
+            uint16_t cid2 = combat_read16(level2 + 2u + j * 4u);
+            const uint8_t *cdef2 = NULL;
+
+            if (cid2 == 0u ||
+                combat_item(combat, cid2, &cdef2, NULL) !=
+                    YT2_STATUS_OK ||
+                cdef2 == NULL ||
+                (combat_read16(cdef2 + 12u) & 0x2000u) == 0u) {
+                continue;
+            }
+            combat_bag_store_release(
+                combat, combat_read16(level2 + 4u + j * 4u));
+        }
+        combat_bag_store_release(combat, nested);
+    }
+    combat_bag_store_release(combat, store_index);
+}
+
+static int combat_carried_locked(yt2_combat *combat)
+{
+    const uint8_t *def = NULL;
+    uint16_t flags;
+
+    if (combat_item(combat, combat->chest_carried, &def, NULL) !=
+            YT2_STATUS_OK ||
+        def == NULL) {
+        return 1;
+    }
+    flags = combat_read16(def + 12u);
+    if ((flags & 1u) != 0u) {
+        return 1;
+    }
+    if ((flags & 0x2000u) == 0u) {
+        return 0;
+    }
+    /* Flush staged edits first (fn_19AC4), then scan the carried
+       bag's store chain. */
+    combat_flush_staged(combat);
+    return combat_bag_locked_scan(combat, combat->chest_carried_count, 1u);
+}
+
+static int combat_try_drop_confirm(yt2_combat *combat,
+                                   yt2_room_present_fn present,
+                                   void *context)
+{
+    const uint8_t *def = NULL;
+
+    if (combat->chest_cursor == 0u || combat->chest_carried == 0u) {
+        return 0;
+    }
+    if (combat_item(combat, combat->chest_carried, &def, NULL) !=
+            YT2_STATUS_OK ||
+        def == NULL || combat_carried_locked(combat)) {
+        /* fn_0A444 head: fn_06EA4 wipes the name panel first. */
+        chest_side_panel_clear(combat, 1);
+        combat->room->f505e &= (uint16_t)~0x100u;
+        combat->chest_side_panel_lines = 0u;
+        combat_sfx(combat, 3u);
+        (void)yt2_combat_repaint(combat, present, context);
+        return 1;
+    }
+    combat->drop_confirm_open = 1;
+    (void)yt2_combat_repaint(combat, present, context);
+    return 1;
+}
+
+static int combat_drop_confirm_click(yt2_combat *combat, int x, int y,
+                                     int right,
+                                     yt2_room_present_fn present,
+                                     void *context)
+{
+    unsigned int hit = 0u;
+
+    if (right) {
+        combat->drop_confirm_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (x >= 240 && x <= 311 && y >= 120 && y <= 125) {
+        hit = 5u;
+    } else if (x >= 240 && x <= 311 && y >= 132 && y <= 137) {
+        hit = 7u;
+    }
+    if (hit == 5u) {
+        const uint8_t *def = NULL;
+
+        if (combat_item(combat, combat->chest_carried, &def, NULL) ==
+                YT2_STATUS_OK &&
+            def != NULL && (combat_read16(def + 12) & 0x2000u) != 0u) {
+            unsigned int member = combat->pack_current != 0u
+                                      ? combat->pack_current
+                                      : 1u;
+
+            pack_flush_member(combat, member);
+            /* fn_0A444 YES tail: fn_0A35A frees the dropped
+               bag's whole store chain onto the free list.  The
+               member flush above lands first so no staged slot
+               can resurrect a freed store on pack close. */
+            combat_bag_drop_flush(combat, combat->chest_carried_count);
+        }
+        combat->chest_cursor = 0u;
+        combat->chest_carried = 0u;
+        combat->chest_carried_weight = 0u;
+        combat->chest_carried_count = 0u;
+        combat->drop_confirm_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    if (hit == 7u) {
+        combat->drop_confirm_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    return YT2_STATUS_OK;
+}
+
 static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
                             unsigned int id, yt2_room_present_fn present,
                             void *context)
@@ -7156,9 +7383,14 @@ static int combat_pack_click(yt2_combat *combat, int x, int y, int right,
     }
     if (hit == 1u) {
         /* Member pane: pickup/drop/swap/equip, then the strip
-           repaint and the item name (B1 loc_087F3 tail). */
-        if (pack_pane_hit(combat, x, y) &&
-            pack_pane_click(combat, combat->pack_current, x, y)) {
+           repaint and the item name (B1 loc_087F3 tail).  A pane
+           miss (sub_093D4 code 1) routes to fn_0A444: a carried
+           item opens the dialog-4 ground-drop confirm. */
+        if (!pack_pane_hit(combat, x, y)) {
+            (void)combat_try_drop_confirm(combat, present, context);
+            return YT2_STATUS_OK;
+        }
+        if (pack_pane_click(combat, combat->pack_current, x, y)) {
             yt2_room_paint_portraits(combat->room->party,
                                      combat->pictures, combat->surface);
             combat->member_page = 1;
@@ -13557,6 +13789,11 @@ static int chest_explore_click(yt2_combat *combat, int x, int y, int right,
         combat->transport_info_index = index;
         return yt2_combat_repaint(combat, present, context);
     }
+    if (hit == 1u && combat->chest_cursor != 0u) {
+        /* Viewport drop (fn_0A444): dialog-4 confirm. */
+        (void)combat_try_drop_confirm(combat, present, context);
+        return YT2_STATUS_OK;
+    }
     return YT2_STATUS_ERROR;
 }
 
@@ -13724,6 +13961,10 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
     if (combat->lore_open) {
         return combat_lore_advance(combat, right, present, context);
     }
+    if (combat->drop_confirm_open) {
+        return combat_drop_confirm_click(combat, x, y, right, present,
+                                         context);
+    }
     if (combat->dialogue_picker_open) {
         unsigned int hit = chest_hit(chest_portraits, 4u, x, y);
 
@@ -13871,8 +14112,11 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
         }
         return YT2_STATUS_OK;
     }
-    /* Regions 1/3/4: viewport drops need prompt 4 (deferred with the
-       ground spawn); the rest ignore clicks. */
+    /* Region 1 viewport: a carried item drops via dialog 4
+       (fn_0A444); other regions ignore clicks. */
+    if (hit == 1u && combat->chest_cursor != 0u) {
+        (void)combat_try_drop_confirm(combat, present, context);
+    }
     return YT2_STATUS_OK;
 }
 
