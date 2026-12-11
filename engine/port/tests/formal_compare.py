@@ -777,6 +777,11 @@ def expect_fumble(check, roster, fin, spider, scenario):
 
 
 def expect_dot(check, roster, fin, spider, scenario):
+    # KNOWN DIVERGENCE (unfixed): B1 applies 4 poison ticks in this
+    # action sequence (hp 209, flags 0001); B2 applies 5 (hp 203,
+    # flags 8001).  The cast->volley queue interaction differs:
+    # live B1 S volleys do not advance the member queue the way
+    # yt2p-combat's shoot round does.  Needs fn_06382 queue trace.
     st = fin["state"]
     eng = st.get("eng1", {})
     print(f"  dot spider B1={spider} B2 eng={eng}", flush=True)
