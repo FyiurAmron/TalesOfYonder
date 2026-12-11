@@ -1341,6 +1341,12 @@ static int session_present(play_state *state, yt2_folder_out *out,
         cursor = yt2_create_cursor(&state->create);
         shown = yt2_create_cursor_shown(&state->create);
     }
+    if (state->session_mode == 4 &&
+        yt2_ingamemenu_cursor_hidden(&state->ingamemenu)) {
+        /* Overwrite prompt / name editor: vanilla hides the mouse
+           (fn_HideMouse); list, confirm and base views show it. */
+        shown = 0;
+    }
     if (state->help_open) {
         cursor = YT2_CURSOR_HAND;
     } else if (state->session_mode == 3 && state->have_combat &&
@@ -3046,15 +3052,33 @@ static int run_session(play_state *state, yt2_folder_out *out,
                     explore_flush_save(state);
                     state->room.delay = explore_delay;
                     state->room.delay_context = state;
+                    /* Embark latch: the next menu-continue gather
+                       repaints the compass label (fn_0F2C0's tail
+                       paints it here and the latch survives until
+                       a camp tail or a modal close consumes it). */
+                    state->combat.compass_latch = 1u;
                 }
                 /* CONTINUE: B1 re-renders on menu close (loc_00614
                    path); without it the menu base keeps group-8 pic
                    10 over the disk cell and stale ticks never
                    restore the icon row. Portraits stay retained
-                   (B1's gather never repaints them). The gather
-                   also repaints the compass label fresh (the menu
-                   panel pic covers the strip while open). */
-                state->combat.chest_compass_fresh = 1u;
+                   (B1's gather never repaints them). The compass
+                   label repaints only on a gather that carries the
+                   embark latch (compass_latch, set at embark
+                   and consumed by the camp tail): a menu opened
+                   after camp leaves the wiped strip blank, one
+                   opened straight from embark restores the word. */
+                /* A load pass re-embarked above: its repaint must
+                   keep the embark compass word (fresh), and the
+                   latch it just armed stays for the next menu. */
+                if (yt2_ingamemenu_did_load(&state->ingamemenu)) {
+                    state->combat.chest_compass_fresh = 1u;
+                } else {
+                    if (state->combat.compass_latch != 0u) {
+                        state->combat.chest_compass_fresh = 1u;
+                    }
+                    state->combat.compass_latch = 0u;
+                }
                 yt2_combat_repaint_keep_portraits(&state->combat,
                                                   explore_present,
                                                   state);
@@ -3129,6 +3153,7 @@ static int run_session(play_state *state, yt2_folder_out *out,
                 explore_flush_save(state);
                 state->room.delay = explore_delay;
                 state->room.delay_context = state;
+                state->combat.compass_latch = 1u;
                 printf("play: explore start\n");
             }
         }
@@ -3844,6 +3869,9 @@ int main(int argc, char **argv)
                     explore_flush_save(&state);
                     state.room.delay = explore_delay;
                     state.room.delay_context = &state;
+                    if (state.have_combat) {
+                        state.combat.compass_latch = 1u;
+                    }
                     state.session_mode = 3;
                     state.titlemenu_requested = 0;
                     if (!do_load) {

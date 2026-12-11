@@ -143,6 +143,11 @@ yt2_ingamemenu_exit yt2_ingamemenu_result(const yt2_ingamemenu *ingamemenu);
 /* True when a slot load landed during this visit (caller re-embarks). */
 int yt2_ingamemenu_did_load(const yt2_ingamemenu *ingamemenu);
 
+/* True in the overwrite prompt and the name editor: vanilla hides
+   the mouse cursor there (fn_HideMouse before loc_0EE68/fn_0D29A,
+   shown again for the slot browser and the confirm dialog). */
+int yt2_ingamemenu_cursor_hidden(const yt2_ingamemenu *ingamemenu);
+
 /* SFX log for the caller/gate. */
 unsigned int yt2_ingamemenu_sfx_count(const yt2_ingamemenu *ingamemenu);
 unsigned int yt2_ingamemenu_sfx(const yt2_ingamemenu *ingamemenu, unsigned int index);

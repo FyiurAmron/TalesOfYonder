@@ -429,6 +429,9 @@ static void check_editor_edges(void)
         slots[i].text[YT2_INGAMEMENU_NAME_TEXT] = '\0';
     }
     slots[0].flags |= YT2_INGAMEMENU_SLOT_EXISTS;
+    memcpy(slots[0].text, "OLD3LONGNAME25CHARSXXXXXX",
+           YT2_INGAMEMENU_NAME_TEXT);
+    slots[0].text[YT2_INGAMEMENU_NAME_TEXT] = '\0';
     yt2_surface_clear(&surface, 0u);
     CHECK(yt2_ingamemenu_begin(&ingamemenu, &save.party, &save, slots,
                                &pictures, &surface, ".", 0x9Du, 0, 0,
@@ -436,9 +439,32 @@ static void check_editor_edges(void)
     CHECK(yt2_ingamemenu_key(&ingamemenu, 'S') == YT2_STATUS_OK);
     CHECK(yt2_ingamemenu_key(&ingamemenu, '1') == YT2_STATUS_OK);
     CHECK(ingamemenu.view == 3u); /* INGAMEMENU_VIEW_OVERWRITE */
+    CHECK(yt2_ingamemenu_cursor_hidden(&ingamemenu));
+    /* A NUL-less 25-char name stops the dash one cell past the
+       name (x201 for slot 1), not past the overrun digit. */
+    {
+        unsigned int dash_a = 0u;
+        unsigned int dash_b = 0u;
+
+        for (unsigned int y = 28u; y < 36u; y++) {
+            for (unsigned int x = 201u; x < 207u; x++) {
+                if (surface.pixels[y * surface.stride + x] == 0x0Fu) {
+                    dash_a++;
+                }
+            }
+            for (unsigned int x = 207u; x < 213u; x++) {
+                if (surface.pixels[y * surface.stride + x] == 0x0Fu) {
+                    dash_b++;
+                }
+            }
+        }
+        CHECK(dash_a > 0u);
+        CHECK(dash_b == 0u);
+    }
     /* Control key at the overwrite prompt opens the editor. */
     CHECK(yt2_ingamemenu_key(&ingamemenu, 0x01u) == YT2_STATUS_OK);
     CHECK(ingamemenu.view == 4u); /* INGAMEMENU_VIEW_EDITOR */
+    CHECK(yt2_ingamemenu_cursor_hidden(&ingamemenu));
     CHECK(ingamemenu.editor_length == 0u);
     /* DEL is stored as a printable (range 20h..7Fh). */
     CHECK(yt2_ingamemenu_key(&ingamemenu, 0x7Fu) == YT2_STATUS_OK);

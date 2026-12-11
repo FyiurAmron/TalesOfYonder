@@ -201,6 +201,13 @@ typedef struct yt2_combat {
        returns: close, prompt cancel); combat rounds keep the
        stale row. Consumed by repaint. */
     unsigned int chest_compass_fresh;
+    /* Embark latch for the menu-continue gather: set when explore
+       is entered by embark (fresh/load), consumed by the camp
+       tail gather or by the next menu-continue gather.  Unlike
+       chest_compass_fresh it survives intervening explore
+       repaints (B1 paints the label at embark and again at the
+       first menu close, but not after a camp). */
+    unsigned int compass_latch;
     /* Message-queue counter ([v_5560]+2, 0x6ED6/0x6EEE select). */
     uint16_t chest_messages;
     /* Saved panel bits (explore_flags & 0x7000) across the modal

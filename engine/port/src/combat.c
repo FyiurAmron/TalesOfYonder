@@ -387,6 +387,7 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->chest_side_panel_lines = 0u;
     combat->chest_side_panel_compass = 0u;
     combat->chest_compass_fresh = 0u;
+    combat->compass_latch = 0u;
     combat->chest_side_panel_sticky = 0u;
     combat->chest_paint_stale = 0u;
     combat->chest_messages = 0u;
@@ -11449,7 +11450,13 @@ static void combat_rest_finish(yt2_combat *combat,
     char digit[2];
 
     combat_dialogue_save_party(combat);
+    /* The camp tail gathers then calls fn_11836 (compass) explicitly
+       (loc_0EA13); paint the label on this gather and consume the
+       embark latch so a later menu-continue gather does not. */
+    combat->chest_compass_fresh = 1u;
     (void)yt2_combat_repaint(combat, present, context);
+    combat->chest_compass_fresh = 0u;
+    combat->compass_latch = 0u;
     digit[1] = '\0';
     digit[0] = combat->chest_side_panel[0][0];
     yt2_text_draw_opaque(combat->surface, 240, 96, digit, 0x0Fu, 0x04u);

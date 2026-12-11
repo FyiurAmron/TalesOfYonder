@@ -33,6 +33,11 @@ One master action timeline drives both engines:
   (overwrite-editor X+RAY) -> load slot2 (chunk restore after
   camp+transport) -> save slot1 (overwrite, Enter keeps ALPHA).
 
+Checkpoint bounds sit strictly between the key that enters the
+state and the next key (creation_compare's settled-window rule):
+the B1 pick is the last present in [bound, next key tick), the
+B2 snap is taken at the same point in the key sequence.
+
 Phases A-F snapshot SAVGAME1-6/CURGAME (plus the stray digit-less
 SAVGAME) at each step.  B1 replays the script prefix per phase
 (deterministic guest ticks, cap = phase end); B2 runs once and copies
@@ -40,9 +45,14 @@ the files at the phase boundaries.  File comparison is field-by-field
 (header name bytes, sound_state, speed, music, facing/pos, tf,
 assigned, pool, member HP/MP/status) plus per-chunk byte diffs and a
 full-image diff outside documented volatile words: the clock words
-(day/month/year/scene 0x9C..0xA4, scene rolls the date over) and the
+(day/month/year/scene 0x9C..0xA4, scene rolls the date over), the
 palette-rotation window it indexes (0x132..0x1EC, creation_compare),
-which follow elapsed explore ticks on each side.  CURGAME writeback
+the lit-torch pack counts (id 9 timers burn per elapsed tick, the
+same pacing class as the clock), and cache entry 0 (0xFE05..0xFEA1:
+B1's working cache spills a monster instance header plus a verbatim
+WORLD template copy there when a monster is scanned in explore;
+B2 regenerates monster data from WORLD and does not serialize the
+working set).  CURGAME writeback
 timing is asserted by the phase snapshots: load writes CURGAME (A),
 camp alone does not flush it (B == A outside volatile), a menu save
 writes CURGAME and the slot identically (C), transport flushes
@@ -53,11 +63,14 @@ A separate boot probe stages a 24-byte SAVGAME5: B1's scan fatals
 CURGAME; B2 must mirror exit 11 + empty CURGAME.
 
 Presents at menu checkpoints: settled frame per checkpoint (B1
-present-log window, B2 OUTPUT.BIN snapshot copy).  Pre-game/load-list
-menus compare exact (static underlays); explore-menu screens sit
-over the live room frame whose stone border steps by one index with
-the rotation phase, so they use the creation gate's +-1 tolerance;
-explore checkpoints compare the transport UI regions.
+present-log window, B2 OUTPUT.BIN snapshot copy).  Pre-game and the
+first load list compare exact outside the portrait band (rows
+147-196: B1 reaches them from the boot CURGAME party, B2 via the
+template roster, so the painted portraits are route records, not
+menu paint); explore-menu screens sit over the live room frame, so
+they use the creation gate's +-1 tolerance as a bound (measured
+exact after the window fix); explore checkpoints compare the
+transport UI regions.
 
 --stop-after PHASE runs B1 phases up to PHASE and stops the B2 driver
 at the same boundary (debug aid; the default is the full gate).
@@ -114,8 +127,14 @@ CHUNKS = [
 # (day/month/year/scene 0x9C..0xA4, scene rolls the date over) and
 # the palette-rotation window indexed by scene (0x132..0x1EC).  All
 # follow elapsed explore ticks, which differ by pacing (guest ticks
-# vs wall ticks).
+# vs wall ticks).  Lit-torch pack counts (id 9) burn per elapsed
+# timer tick the same way and are excluded per-file in
+# compare_files.  Cache entry 0 (12480 bytes / 80 entries of 156 =
+# 50-byte instance header + 106-byte WORLD monster template) is
+# B1 working-set spill, excluded as a range; the other 79 entries
+# stay byte-compared.
 VOLATILE = [(0x9C, 0xA4), (0x132, 0x1EC)]
+CACHE_HEAD = (0xFE05, 0xFE05 + 0x9C)
 
 
 def is_volatile(off):
@@ -273,7 +292,7 @@ TIMELINE = [
     (300, "key", "ESC"),
     (350, "bound", "pregame"),
     (600, "key", "L"),
-    (950, "bound", "load-list"),
+    (750, "bound", "load-list"),
     (900, "key", "1"),
     (1200, "key", "RET"),
     (1600, "bound", "explore1"),
@@ -281,89 +300,90 @@ TIMELINE = [
     (3400, "bound", "camp-explore"),
     (3800, "key", "D"),
     (4100, "key", "S"),
-    (4400, "bound", "save-list2"),
+    (4250, "bound", "save-list2"),
     (4400, "key", "2"),
-    (4700, "bound", "overwrite2"),
+    (4550, "bound", "overwrite2"),
     (4700, "key", "RET"),
-    (5000, "bound", "confirm2"),
+    (4850, "bound", "confirm2"),
     (5000, "key", "Y"),
     (5400, "bound", "explore-save2"),
     (5700, "key", "D"),
     (6000, "key", "S"),
-    (6300, "bound", "save-list3"),
+    (6150, "bound", "save-list3"),
     (6300, "key", "3"),
     (6600, "key", "G"),
     (6900, "key", "A"),
     (7200, "key", "M"),
     (7500, "key", "M"),
     (7800, "key", "A"),
-    (8100, "bound", "editor3"),
+    (7950, "bound", "editor3"),
     (8100, "key", "RET"),
-    (8400, "bound", "confirm3"),
+    (8250, "bound", "confirm3"),
     (8400, "key", "Y"),
     (8700, "bound", "explore-save3"),
     (9000, "key", "D"),
     (9300, "key", "S"),
-    (9600, "bound", "save-list4"),
+    (9450, "bound", "save-list4"),
     (9600, "key", "4"),
     (9900, "key", "D"),
     (10200, "key", "E"),
     (10500, "key", "L"),
     (10800, "key", "T"),
     (11100, "key", "A"),
-    (11400, "bound", "editor4"),
+    (11250, "bound", "editor4"),
     (11400, "key", "RET"),
-    (11700, "bound", "confirm4"),
+    (11550, "bound", "confirm4"),
     (11700, "key", "Y"),
     (12000, "bound", "explore-save4"),
     (12300, "key", "D"),
     (12600, "key", "S"),
-    (12900, "bound", "save-list5"),
+    (12750, "bound", "save-list5"),
     (12900, "key", "5"),
     (13200, "key", "F"),
     (13500, "key", "BS"),
-    (13800, "bound", "editor5"),
+    (13650, "bound", "editor5"),
     (13800, "key", "RET"),
-    (14100, "bound", "confirm5"),
+    (13950, "bound", "confirm5"),
     (14100, "key", "Y"),
     (14400, "bound", "explore-save5"),
     (14700, "key", "D"),
     (15000, "key", "L"),
-    (15300, "bound", "load-list6"),
+    (15150, "bound", "load-list6"),
     (15300, "key", "6"),
-    (15600, "bound", "confirm6-load"),
+    (15450, "bound", "confirm6-load"),
     (15600, "key", "RET"),
     (16200, "bound", "explore6"),
     (16500, "key", "SPACE"),               # plain transfer
     (17500, "bound", "transport-explore"),
     (17800, "key", "D"),
     (18100, "key", "S"),
-    (18400, "bound", "save-list6"),
+    (18250, "bound", "save-list6"),
     (18400, "key", "6"),
     (18700, "key", "X"),
     (19000, "key", "R"),
     (19300, "key", "A"),
-    (19600, "bound", "editor6"),
-    (19600, "key", "RET"),
-    (19900, "bound", "confirm6"),
-    (19900, "key", "Y"),
-    (20500, "bound", "explore-save6"),
-    (20800, "key", "D"),
-    (21100, "key", "L"),
-    (21400, "bound", "load-list2"),
-    (21400, "key", "2"),
-    (21700, "bound", "confirm2-load"),
-    (21700, "key", "RET"),
-    (22600, "bound", "explore-restored"),
-    (22900, "key", "D"),
-    (23200, "key", "S"),
-    (23500, "bound", "save-list1"),
-    (23500, "key", "1"),
-    (23800, "bound", "overwrite1"),
-    (23800, "key", "RET"),
-    (24100, "bound", "confirm1"),
-    (24100, "key", "Y"),
-    (24500, "bound", "explore-final"),
+    (19600, "key", "Y"),
+    (19750, "bound", "editor6"),
+    (19900, "key", "RET"),
+    (20050, "bound", "confirm6"),
+    (20200, "key", "Y"),
+    (20800, "bound", "explore-save6"),
+    (21100, "key", "D"),
+    (21400, "key", "L"),
+    (21550, "bound", "load-list2"),
+    (21700, "key", "2"),
+    (21850, "bound", "confirm2-load"),
+    (22000, "key", "RET"),
+    (22900, "bound", "explore-restored"),
+    (23200, "key", "D"),
+    (23500, "key", "S"),
+    (23650, "bound", "save-list1"),
+    (23800, "key", "1"),
+    (23950, "bound", "overwrite1"),
+    (24100, "key", "RET"),
+    (24250, "bound", "confirm1"),
+    (24400, "key", "Y"),
+    (24800, "bound", "explore-final"),
 ]
 
 PHASES = [
@@ -371,15 +391,15 @@ PHASES = [
     ("B-camp", 3600),
     ("C-save2", 5500),
     ("D-saves345", 14500),
-    ("E-transport", 20600),
-    ("F-restore-save1", 25000),
+    ("E-transport", 20900),
+    ("F-restore-save1", 25300),
 ]
 
-# Checkpoint compare mode: exact-full, pm1-full (explore underlay),
-# ui (explore UI regions).
+# Checkpoint compare mode: exact-full, exact-noband (exact outside
+# the portrait band), pm1-full (explore underlay), ui (explore UI).
 CHECKPOINT_MODES = {
-    "pregame": "exact",
-    "load-list": "exact",
+    "pregame": "exact-noband",
+    "load-list": "exact-noband",
     "explore1": "ui",
     "camp-explore": "ui",
     "save-list2": "pm1",
@@ -471,9 +491,13 @@ def run_b1_phase(root, binary, work, phase_name, cap):
             if len(parts) >= 2:
                 rows.append((int(parts[0]), int(parts[1])))
     settled = {}
+    key_ticks = sorted(t for t, kind, _v in TIMELINE if kind == "key")
     for i, (name, at) in enumerate(bounds):
-        # last present at/after the bound, before the next bound tick
-        nxt = bounds[i + 1][1] if i + 1 < len(bounds) else cap
+        # Settled frame: last present at/after the bound, before the
+        # next key tick (creation_compare's rule).  Bounds sit
+        # strictly between the entering key and the next key, so the
+        # window holds exactly the intended state.
+        nxt = min([t for t in key_ticks if t > at] + [cap])
         window = [fr for fr, tk in rows if at <= tk < nxt]
         if not window:
             check(False, f"B1 {phase_name} checkpoint {name}",
@@ -607,7 +631,7 @@ B2_STEPS = [
     ("key", "S"),
     ("bound", "save-list6"),
     ("key", "6"),
-    ("key", "X"), ("key", "R"), ("key", "A"),
+    ("key", "X"), ("key", "R"), ("key", "A"), ("key", "Y"),
     ("bound", "editor6"),
     ("key", "RET"),
     ("bound", "confirm6"),
@@ -840,8 +864,35 @@ def compare_files(phase, game1, game2):
                       f"B1={f1['members'][r][fld]!r} "
                       f"B2={f2['members'][r][fld]!r}")
         # Per-chunk diffs + full diff outside volatile words.
+        # Lit-torch (id 9) pack counts burn per elapsed timer tick
+        # (scene-clock pacing class): report both counts, exclude
+        # the count words.  Cache entry 0 is B1 working-set spill
+        # (see CACHE_HEAD): report nonzero counts, exclude the head.
+        torch = []
+        torch_off = set()
+        for r in ASSIGNED:
+            tb = slot_base(r)
+            for i in range(8):
+                off = tb + PACK + i * 4
+                if u16(d1, off) == 9:
+                    torch.append((r, i, u16(d1, off + 2),
+                                  u16(d2, off + 2)))
+                    torch_off.update((off + 2, off + 3))
+        if torch:
+            print(f"  {phase} {name}: torch counts (r,slot) "
+                  f"B1/B2={torch}", flush=True)
+        cache_nz = (sum(1 for i in range(CACHE_HEAD[0], CACHE_HEAD[1])
+                        if d1[i]), sum(1 for i in range(CACHE_HEAD[0],
+                                                        CACHE_HEAD[1])
+                                       if d2[i]))
+        if cache_nz != (0, 0):
+            print(f"  {phase} {name}: cache head nonzero "
+                  f"B1={cache_nz[0]} B2={cache_nz[1]} (working set)",
+                  flush=True)
         diffs = [i for i in range(len(d1)) if d1[i] != d2[i]]
-        bad = [i for i in diffs if not is_volatile(i)]
+        bad = [i for i in diffs if not is_volatile(i)
+               and i not in torch_off
+               and not (CACHE_HEAD[0] <= i < CACHE_HEAD[1])]
         per = {}
         for cname, off, size in CHUNKS:
             per[cname] = sum(1 for i in bad if off <= i < off + size)
@@ -895,6 +946,15 @@ def compare_presents(b1_by_phase, b2):
             exact = region_diff(fb1, fb2, (0, 0, W, H))
             check(d == 0, f"checkpoint {name} full pm1 equal",
                   f"diff>1={d} exact={exact}")
+        elif mode == "exact-noband":
+            # Exact outside the portrait band (rows 147-196), which
+            # the boot underlay paints from the route's party records
+            # (B1 boot CURGAME vs B2 template roster).
+            d = sum(region_diff(fb1, fb2, (0, y, W, 1))
+                    for y in range(H) if not 147 <= y < 197)
+            band = region_diff(fb1, fb2, (0, 147, W, 50))
+            check(d == 0, f"checkpoint {name} full exact outside band",
+                  f"diff={d} (band diff={band}, route portraits)")
         else:
             d = region_diff(fb1, fb2, (0, 0, W, H))
             check(d == 0, f"checkpoint {name} full exact", f"diff={d}")
@@ -902,11 +962,15 @@ def compare_presents(b1_by_phase, b2):
 
 def absolute_checks(phase, game):
     """Scenario outcomes that must hold on each side independently."""
+    # Callers pass "<phase> (B2)" for the candidate side; dispatch on
+    # the bare phase name so both sides actually run the checks.
+    key_phase = phase[:-5] if phase.endswith(" (B2)") else phase
+
     def load(name):
         p = os.path.join(game, name)
         return open(p, "rb").read() if os.path.exists(p) else None
 
-    if phase == "A-load1":
+    if key_phase == "A-load1":
         cur = load("CURGAME")
         if cur and len(cur) == SAVE_SIZE:
             f = fields(cur)
@@ -917,7 +981,7 @@ def absolute_checks(phase, game):
                   f"{phase} CURGAME pos==slot1", f"({f['x']},{f['y']})")
             check(all(f["members"][r]["hp"] == 1 for r in ASSIGNED),
                   f"{phase} CURGAME hp pre-camp", "")
-    elif phase == "B-camp":
+    elif key_phase == "B-camp":
         cur = load("CURGAME")
         if cur and len(cur) == SAVE_SIZE:
             f = fields(cur)
@@ -927,7 +991,7 @@ def absolute_checks(phase, game):
             check(f["pool"][:4] == [(54, 1)] * 4,
                   f"{phase} CURGAME pool NOT flushed by camp",
                   f"{f['pool'][:4]}")
-    elif phase == "C-save2":
+    elif key_phase == "C-save2":
         s2 = load("SAVGAME2")
         cur = load("CURGAME")
         if s2 and len(s2) == SAVE_SIZE:
@@ -939,7 +1003,7 @@ def absolute_checks(phase, game):
                   f"{phase} SAVGAME2 camped pool eaten", f"{f['pool']}")
             check(cur == s2, f"{phase} CURGAME==SAVGAME2 after save",
                   "byte compare")
-    elif phase == "D-saves345":
+    elif key_phase == "D-saves345":
         s1 = load("SAVGAME1")
         if s1 and len(s1) == SAVE_SIZE:
             f = fields(s1)
@@ -962,7 +1026,7 @@ def absolute_checks(phase, game):
         if s5 and len(s5) == SAVE_SIZE:
             check(s5[0] == 0, f"{phase} SAVGAME5 empty name byte0=0",
                   f"{s5[:8]!r}")
-    elif phase == "E-transport":
+    elif key_phase == "E-transport":
         s6 = load("SAVGAME6")
         if s6 and len(s6) == SAVE_SIZE:
             f = fields(s6)
@@ -975,7 +1039,7 @@ def absolute_checks(phase, game):
                   f"{f['tf']:#x}")
             check(visited(s6, 659, 46) and visited(s6, 48, 84),
                   f"{phase} SAVGAME6 visited dest+src", "")
-    elif phase == "F-restore-save1":
+    elif key_phase == "F-restore-save1":
         s1 = load("SAVGAME1")
         s2 = load("SAVGAME2")
         if s1 and len(s1) == SAVE_SIZE and s2:
@@ -1105,7 +1169,10 @@ def main(argv):
           "camp and after a plain transport, CURGAME writeback at "
           "load/save/transport vs camp-no-flush, slot-scan/empty-slot "
           "paints, and menu presents.  Volatile: clock words "
-          "0x9C..0xA4 and rotation window 0x132..0x1EC.  Clicks, camp "
+          "0x9C..0xA4, rotation window 0x132..0x1EC, lit-torch pack "
+          "counts, and cache entry 0 (B1 working-set spill).  "
+          "Pregame/first load-list portraits are route records "
+          "(band excluded).  Clicks, camp "
           "presents, combat-menu mask and NEWGAME/DOS exits are not "
           "covered.")
     return 1 if FAILURES else 0

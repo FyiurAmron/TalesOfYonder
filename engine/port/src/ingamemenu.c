@@ -918,9 +918,9 @@ static void camp_overwrite_prompt(yt2_ingamemenu *ingamemenu)
     while (length < YT2_INGAMEMENU_NAME_TEXT && slot->text[length] != '\0') {
         length++;
     }
-    if (length == YT2_INGAMEMENU_NAME_TEXT) {
-        length++;
-    }
+    /* A NUL-less 25-byte name stops at 25 (fn_18FF4 strlen: the
+       corrupted next digit is the terminator), so the dash lands
+       one cell past the name, not past the overrun digit. */
     {
         char dash[2];
 
@@ -1300,6 +1300,13 @@ yt2_ingamemenu_exit yt2_ingamemenu_result(const yt2_ingamemenu *ingamemenu)
 int yt2_ingamemenu_did_load(const yt2_ingamemenu *ingamemenu)
 {
     return ingamemenu != NULL && ingamemenu->did_load;
+}
+
+int yt2_ingamemenu_cursor_hidden(const yt2_ingamemenu *ingamemenu)
+{
+    return ingamemenu != NULL &&
+           (ingamemenu->view == INGAMEMENU_VIEW_OVERWRITE ||
+            ingamemenu->view == INGAMEMENU_VIEW_EDITOR);
 }
 
 unsigned int yt2_ingamemenu_sfx_count(const yt2_ingamemenu *ingamemenu)

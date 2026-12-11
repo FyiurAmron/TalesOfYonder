@@ -4943,3 +4943,29 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     `make all tools` + fixture `yt2p-tests` OK.
   - **not changed**: no assembly edit; `SWREG.EXE` remains MD5
     `c3bdd3054e55a1e0b57c9780654dc982`.
+- 2026-12-12 — M8/B2 saveload gate repair (35 fails -> PASS):
+  B2 divergences fixed in `engine/port`: overwrite-prompt dash for
+  NUL-less 25-char names now lands at +25 cells (fn_18FF4 strlen,
+  was +26); mouse cursor hidden in the overwrite prompt and name
+  editor views (fn_HideMouse, `yt2_ingamemenu_cursor_hidden`);
+  compass label painted at the camp tail gather (fn_11836 at
+  loc_0EA13) and a new embark `compass_latch` gates the
+  menu-continue repaint (set at embark, consumed by camp or the
+  next menu close; load passes keep their embark word). Gate
+  (`saveload_compare.py`) repaired: checkpoint bounds moved into
+  their key intervals and the B1 settled window now ends at the
+  next key tick (creation_compare rule; was picking frames from
+  later states, which also made the pm1 checkpoints measure the
+  wrong frames — corrected picks are exact); missing Y editor key
+  for XRAY; B2 absolute checks actually dispatch (suffix bug);
+  volatile additions documented with evidence — lit-torch pack
+  counts (per-tick burn, B1 4996 vs B2 4998) and cache entry 0
+  (B1 working-set spill: instance header + WORLD template copy);
+  pregame/first load-list compare exact outside the portrait band
+  (boot-route party records differ B1 vs B2).
+  - Gates: `saveload_compare.py` PASS (0 fails), `camp_compare.py`
+    PASS, `creation_compare.py` PASS, `tests/port-combat/run.sh`
+    OK, `make all tools` + fixture `yt2p-tests` OK (new dash/
+    cursor-hidden unit checks).
+  - **not changed**: no assembly/DOSBox/`engine/c` edits; oracle
+    is B1-C `build/c/yt2game` only.
