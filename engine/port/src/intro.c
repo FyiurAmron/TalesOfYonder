@@ -46,6 +46,315 @@ const char *const yt2_intro_story_text[9] = {
     "GOVERNOR REQUESTS YOUR PRESENCE IMMEDIATELY.\""
 };
 
+/* DGROUP:C410h pages (fn_01488 table at C34Bh: lines, delay, text),
+   one NUL-separated blob per page for yt2_intro_text. */
+static const char *const intro_credits_text[6] = {
+    /* page at DS:C410h, 40 lines */
+    "            ROD SMITH II\0"
+    "          DATA & CREATIVE INPUT\0"
+    " \0"
+    " \0"
+    " \0"
+    "             SPECIAL THANKS TO\0"
+    "               HELIO ROSENTAL\0"
+    "               D CHRIS YOUNG\0"
+    "             - V O I C E S - \0"
+    " \0"
+    " \0"
+    " \0"
+    "             EUGENE GONZALEZ\0"
+    " \0"
+    " \0"
+    "                TIM SMITH\0"
+    " \0"
+    " \0"
+    "              DANNY DELOACH\0"
+    "          - P O R T R A I T S -\0"
+    " \0"
+    " \0"
+    "       ROD SMITH II   KIM SCHAFFNER\0"
+    " \0"
+    "          TIM SMITH   SANDRA GUY\0"
+    " \0"
+    "   KRISTI QUICKSALL   JUDY JENNINGS\0"
+    " \0"
+    " ALEXANDRA YESELSON   JOHN SHUTE\0"
+    " \0"
+    "         GREG RUFUS   DON TITTLE\0"
+    " \0"
+    "         LYN HARRIS   MARSHA CLARK\0"
+    " \0"
+    "  PATRICIA FRANKLIN   BRUCE DAVIS\0"
+    " \0"
+    " \0"
+    "        VICKIE PACE   SHARI WHARTON\0"
+    " \0"
+    "    MARK T. JOHNSON   LANDIS TAYLOR\0"
+    "",
+    /* page at DS:C511h, 70 lines */
+    "         DANNY DELOACH\0"
+    "          - P O R T R A I T S -\0"
+    " \0"
+    " \0"
+    "       ROD SMITH II   KIM SCHAFFNER\0"
+    " \0"
+    "          TIM SMITH   SANDRA GUY\0"
+    " \0"
+    "   KRISTI QUICKSALL   JUDY JENNINGS\0"
+    " \0"
+    " ALEXANDRA YESELSON   JOHN SHUTE\0"
+    " \0"
+    "         GREG RUFUS   DON TITTLE\0"
+    " \0"
+    "         LYN HARRIS   MARSHA CLARK\0"
+    " \0"
+    "  PATRICIA FRANKLIN   BRUCE DAVIS\0"
+    " \0"
+    " \0"
+    "        VICKIE PACE   SHARI WHARTON\0"
+    " \0"
+    "    MARK T. JOHNSON   LANDIS TAYLOR\0"
+    " \0"
+    "          LIZ RILEY   RODNEY R. SMITH\0"
+    " \0"
+    "      ROGER BLEVINS   PAUL SMITH\0"
+    " \0"
+    "     DONNA KARPENKO   NEIL FETT\0"
+    " \0"
+    "      SHARON LEHMAN   T.J. FETT\0"
+    " \0"
+    "          PAT THOMA   SHELLEY SMITH\0"
+    " \0"
+    "     KRISTINE SMITH   JUANITA SMITH\0"
+    " \0"
+    " \0"
+    "       NADINE SMITH   BRYAN HURLEY\0"
+    " \0"
+    "        RALPH SMITH   BRANDON HURLEY\0"
+    " \0"
+    "       JUDY VANOVER   DEBBIE HURLEY\0"
+    " \0"
+    "       DIANE ELPERS   MIKE HURLEY\0"
+    " \0"
+    "       KATHEY SMITH   HUNTER NOLEN\0"
+    " \0"
+    "        DICK ELPERS   LAWRENCE SAYLOR\0"
+    " \0"
+    "       DEREK ELPERS   DANNY DELOACH\0"
+    " \0"
+    "       CHUCK MABREY   STANLEY HOLT\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "               STEVE SMITH\0"
+    " \0"
+    " \0"
+    "             EUGENE GONZALEZ\0"
+    " \0"
+    " \0"
+    "              CRAIG SHIRLEY\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "              - A C T O R S -\0"
+    " \0"
+    "",
+    /* page at DS:C611h, 70 lines */
+    "RIS   MARSHA CLARK\0"
+    " \0"
+    "  PATRICIA FRANKLIN   BRUCE DAVIS\0"
+    " \0"
+    " \0"
+    "        VICKIE PACE   SHARI WHARTON\0"
+    " \0"
+    "    MARK T. JOHNSON   LANDIS TAYLOR\0"
+    " \0"
+    "          LIZ RILEY   RODNEY R. SMITH\0"
+    " \0"
+    "      ROGER BLEVINS   PAUL SMITH\0"
+    " \0"
+    "     DONNA KARPENKO   NEIL FETT\0"
+    " \0"
+    "      SHARON LEHMAN   T.J. FETT\0"
+    " \0"
+    "          PAT THOMA   SHELLEY SMITH\0"
+    " \0"
+    "     KRISTINE SMITH   JUANITA SMITH\0"
+    " \0"
+    " \0"
+    "       NADINE SMITH   BRYAN HURLEY\0"
+    " \0"
+    "        RALPH SMITH   BRANDON HURLEY\0"
+    " \0"
+    "       JUDY VANOVER   DEBBIE HURLEY\0"
+    " \0"
+    "       DIANE ELPERS   MIKE HURLEY\0"
+    " \0"
+    "       KATHEY SMITH   HUNTER NOLEN\0"
+    " \0"
+    "        DICK ELPERS   LAWRENCE SAYLOR\0"
+    " \0"
+    "       DEREK ELPERS   DANNY DELOACH\0"
+    " \0"
+    "       CHUCK MABREY   STANLEY HOLT\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "               STEVE SMITH\0"
+    " \0"
+    " \0"
+    "             EUGENE GONZALEZ\0"
+    " \0"
+    " \0"
+    "              CRAIG SHIRLEY\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "              - A C T O R S -\0"
+    " \0"
+    " \0"
+    " \0"
+    "          TIM SMITH   CHUCK MABREY \0"
+    " \0"
+    "        MIKE HURLEY   LAWRENCE SAYLOR\0"
+    " \0"
+    "       ROD SMITH II   DANNY DELOACH\0"
+    " \0"
+    "       HUNTER NOLEN   EUGENE GONZALEZ\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "",
+    /* page at DS:C711h, 50 lines */
+    " LEHMAN   T.J. FETT\0"
+    " \0"
+    "          PAT THOMA   SHELLEY SMITH\0"
+    " \0"
+    "     KRISTINE SMITH   JUANITA SMITH\0"
+    " \0"
+    " \0"
+    "       NADINE SMITH   BRYAN HURLEY\0"
+    " \0"
+    "        RALPH SMITH   BRANDON HURLEY\0"
+    " \0"
+    "       JUDY VANOVER   DEBBIE HURLEY\0"
+    " \0"
+    "       DIANE ELPERS   MIKE HURLEY\0"
+    " \0"
+    "       KATHEY SMITH   HUNTER NOLEN\0"
+    " \0"
+    "        DICK ELPERS   LAWRENCE SAYLOR\0"
+    " \0"
+    "       DEREK ELPERS   DANNY DELOACH\0"
+    " \0"
+    "       CHUCK MABREY   STANLEY HOLT\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "               STEVE SMITH\0"
+    " \0"
+    " \0"
+    "             EUGENE GONZALEZ\0"
+    " \0"
+    " \0"
+    "              CRAIG SHIRLEY\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "              - A C T O R S -\0"
+    " \0"
+    " \0"
+    " \0"
+    "          TIM SMITH   CHUCK MABREY \0"
+    " \0"
+    "        MIKE HURLEY   LAWRENCE SAYLOR\0"
+    " \0"
+    "       ROD SMITH II   DANNY DELOACH\0"
+    " \0"
+    "       HUNTER NOLEN   EUGENE GONZALEZ\0"
+    "",
+    /* page at DS:C80Ch, 20 lines */
+    "      KATHEY SMITH   HUNTER NOLEN\0"
+    " \0"
+    "        DICK ELPERS   LAWRENCE SAYLOR\0"
+    " \0"
+    "       DEREK ELPERS   DANNY DELOACH\0"
+    " \0"
+    "       CHUCK MABREY   STANLEY HOLT\0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    " \0"
+    "               STEVE SMITH\0"
+    " \0"
+    " \0"
+    "             EUGENE GONZALEZ\0"
+    " \0"
+    " \0"
+    "              CRAIG SHIRLEY\0"
+    " \0"
+    "",
+    /* page at DS:C9FFh, 40 lines */
+    "OU FIND A\0"
+    "TATTERED PIECE OF PARCHMENT LYING INSIDE.\0"
+    "PALTIVAR-\0"
+    "\0"
+    "AFTER READING THIS MAGICAL\0"
+    "PARCHMENT, YOU WILL BE \0"
+    "TELEPORTED TO YENDOR, WHERE\0"
+    "WE CAN PLAN YOUR VENGEANCE\0"
+    "AGAINST ZAMORA AND THE SOCIETY.\0"
+    "\0"
+    "YOUR FAITHFUL FOLLOWERS\0"
+    "            -SIMECH\0"
+    "            -CYRIL\0"
+    "            -IRUDON\0"
+    "SOMETHING STRANGE IS HAPPENING!\0"
+    "AFTER DROPPING THE PARCHMENT\0"
+    "TO THE FLOOR OF THE QUARTZ\0"
+    "CHAMBER, YOU ARE IMMEDIATELY\0"
+    "TELEPORTED TO YENDOR.  JUDGING\0"
+    "BY YOUR SURROUNDINGS, YOU REALIZE\0"
+    "     THAT YOU HAVE ARRIVED JUST\0"
+    "        OUTSIDE OF THE ATHANEUM.\0"
+    "        YOU GATHER YOUR WITS, AND\0"
+    "        QUICKLY HEAD INSIDE TO\0"
+    "        SPEAK WITH ZAMORA.\0"
+    "ONCE INSIDE, YOU EXPLAIN TO ZAMORA HOW YOU ATTEMPTED\0"
+    "TO STOP THE EVIL MAGIC USERS FROM SUMMONING PALTIVAR.\0"
+    "BUT IT WAS ALREADY TOO LATE.  AT SOME POINT IN THE\0"
+    "FUTURE, A VOLCANO WILL ERUPT, AND FILL THE QUARTZ\0"
+    "FORTRESS, THUS ACTIVATING THE CHAMBER.  WHEN THIS\0"
+    "HAPPENS, PALTIVAR WILL BE FREE.\0"
+    "\"THE NEWS YOU BRING IS QUITE DISTURBING. AND\0"
+    "ALTHOUGH THE APPEARANCE OF PALTIVAR IS IMMINENT,\0"
+    "THERE IS A MORE URGENT MATTER AT HAND...IN THAINE.\"\0"
+    "\0"
+    "\0"
+    "\0"
+    "\0"
+    "\0"
+    "\0"
+    "",
+};
+static const unsigned int intro_credits_counts[] = { 40u, 70u, 70u, 50u, 20u, 40u };
+static const unsigned int intro_credits_delays[] = { 169u, 40u, 72u, 113u, 161u, 17u };
+
 /* DGROUP:901Bh: the white caption sub_052BF draws at (88,191). */
 static const char intro_copyright[] = "COPYRIGHT 1996 SW GAMES";
 
@@ -1450,6 +1759,69 @@ int yt2_intro_logo(yt2_intro *intro)
     intro->retrace_wait = 0;
     intro_mode_13h(intro);
     return !intro->stop;
+}
+
+int yt2_intro_credits(yt2_intro *intro)
+{
+    unsigned int i;
+    int result = 1;
+
+    /* fn_01488: music 1, picture 5 backdrop, palette chunk 3 target. */
+    intro->countdown_a_on = 1;
+    yt2_intro_music(intro, 1u);
+    yt2_intro_blit(intro, YT2_INTRO_DRAW_WORK, 0x00u, 5u, 1, 1, 0u, 0u, 0u,
+                   0u, 0u);
+    yt2_intro_load_palette(intro, 3u);
+    yt2_intro_fade_out(intro);
+    intro->retrace_wait = 1;
+    /* The loc_014FA decode: work holds target - 0x3F per byte. */
+    for (i = 0; i < YT2_PALETTE_SIZE; i++) {
+        intro->palettes.work.rgb[i] =
+            (uint8_t)(intro->palettes.target.rgb[i] - 0x3Fu);
+    }
+    if (yt2_intro_poll_esc(intro) || intro->stop) {
+        result = 0;
+        goto done;
+    }
+    /* sub_0165F bands: 0x10 entries at 0x40, then 0x30 at 0x50. */
+    for (i = 0; i < 0x3Fu && !intro->stop; i++) {
+        yt2_intro_fade_step(intro, 0x10u, 0x40u);
+        yt2_intro_fade_step(intro, 0x30u, 0x50u);
+    }
+    memset(intro->palettes.staging.rgb, 0, YT2_PALETTE_SIZE);
+    if (yt2_intro_poll_esc(intro) || intro->stop) {
+        result = 0;
+        goto done;
+    }
+    for (i = 0; i < 6u; i++) {
+        unsigned int j;
+
+        intro_fade_63(intro, 3u, 0xE0u); /* sub_01702 */
+        /* sub_0162A: clear the work rows below the text line. */
+        yt2_intro_clear_rect(intro, YT2_INTRO_DRAW_WORK, 0x6900u, 0x44C0u);
+        yt2_intro_text(intro, YT2_INTRO_DRAW_WORK, intro_credits_text[i],
+                       intro_credits_counts[i], 40, 87, 0xE0u, 0xEBu);
+        yt2_intro_flush(intro);
+        if (yt2_intro_poll_esc(intro) || intro->stop) {
+            result = 0;
+            goto done;
+        }
+        intro_fade_63(intro, 4u, 0xE0u); /* sub_0170F */
+        /* sub_016EC: one frame-event wait per delay unit. */
+        for (j = 0; j < intro_credits_delays[i] && !intro->stop; j++) {
+            yt2_intro_wait_frames_quiet(intro, 1u);
+            if (yt2_intro_poll_esc(intro)) {
+                result = 0;
+                goto done;
+            }
+        }
+    }
+done:
+    intro_fade_63(intro, 3u, 0xE0u);
+    yt2_intro_fade_out(intro);
+    yt2_intro_load_palette(intro, 0u);
+    yt2_intro_fade_out(intro);
+    return result && !intro->stop;
 }
 
 /* Emit the presented surface unless it matches the last emission. */

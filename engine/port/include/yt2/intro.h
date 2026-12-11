@@ -282,7 +282,7 @@ typedef enum yt2_intro_transition {
     YT2_INTRO_TRANSITION_CREATE = 2,    /* C: fn_13EC4 (yt2_create) */
     YT2_INTRO_TRANSITION_LOAD = 3,      /* A: fn_1C354 (yt2_roster) */
     YT2_INTRO_TRANSITION_EMBARK = 4,    /* E with a party, unported */
-    YT2_INTRO_TRANSITION_RULES = 5      /* R: fn_01488, unported */
+    YT2_INTRO_TRANSITION_RULES = 5      /* R: fn_01488 runs in titlemenu */
 } yt2_intro_transition;
 
 void yt2_intro_story_setup(yt2_intro *intro);   /* sub_05D5B */
@@ -291,6 +291,7 @@ int yt2_intro_story_scroll(yt2_intro *intro);   /* sub_054B1, 0 on ESC */
 int yt2_intro_attract(yt2_intro *intro);        /* fn_050C4, 0 on ESC */
 void yt2_intro_gate_star(yt2_intro *intro, unsigned int hold); /* fn_0617A */
 int yt2_intro_logo(yt2_intro *intro);           /* fn_11B00, 0 on ESC */
+int yt2_intro_credits(yt2_intro *intro);        /* fn_01488, 0 on ESC */
 
 /* The nine story text blocks (DGROUP:BFD9h..C2F1h), NUL-separated lines. */
 extern const char *const yt2_intro_story_text[9];

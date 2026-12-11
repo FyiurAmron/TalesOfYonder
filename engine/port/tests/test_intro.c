@@ -328,6 +328,38 @@ static int skip_emit(const uint8_t *frame, const uint8_t *palette,
     return capture_emit(frame, palette, tick, &((esc_probe *)user)->seen);
 }
 
+/* Credits probe: 'R' first, ESC through the credits, then ^Q. */
+typedef struct credits_probe {
+    capture seen;
+    unsigned int polls;
+} credits_probe;
+
+static void poll_credits_r(yt2_intro_input *input, void *user)
+{
+    credits_probe *probe = user;
+
+    probe->polls++;
+    /* Menu-top fades peek ~126 polls before the menu loop polls
+       directly, so 'R' holds across that window; ESC then cuts the
+       credits, and ^Q persists until a menu-loop poll lands it. */
+    if (probe->polls >= 100u && probe->polls <= 200u) {
+        input->have_key = 1;
+        input->key = 'R';
+    } else if (probe->polls > 200u && probe->polls <= 600u) {
+        input->have_key = 1;
+        input->key = 0x1Bu;
+    } else if (probe->polls > 600u) {
+        input->have_key = 1;
+        input->key = 0x11u;
+    }
+}
+
+static int credits_emit(const uint8_t *frame, const uint8_t *palette,
+                        unsigned long tick, void *user)
+{
+    return capture_emit(frame, palette, tick, &((credits_probe *)user)->seen);
+}
+
 int test_intro(void)
 {
     const char *pictures_path = getenv("YT2_PICTURES");
@@ -486,6 +518,48 @@ int test_intro(void)
         CHECK(fade_esc.tick - tick_esc < 20u);
         yt2_intro_free(&fade_plain);
         yt2_intro_free(&fade_esc);
+    }
+
+    /* Credits (fn_01488): ESC cuts it short; music 1 fires. */
+    {
+        yt2_intro credit_intro;
+        esc_probe loud;
+
+        memset(&loud, 0, sizeof(loud));
+        loud.esc = 1;
+        CHECK(yt2_intro_init(&credit_intro, &pictures, &world, skip_emit,
+                             poll_skip, &loud) == YT2_STATUS_OK);
+        CHECK(yt2_intro_credits(&credit_intro) == 0);
+        CHECK(credit_intro.audio_count > 0u);
+        CHECK(credit_intro.audio[0].op == YT2_INTRO_AUDIO_MUSIC);
+        CHECK(credit_intro.audio[0].id == 1u);
+        CHECK(loud.seen.frames > 0u);
+        yt2_intro_free(&credit_intro);
+    }
+
+    /* Title 'R' runs the credits inside the menu loop, then the
+       menu resumes (here ^Q quits): no RULES transition escapes. */
+    {
+        yt2_intro credit_intro;
+        yt2_titlemenu titlemenu;
+        credits_probe probe;
+        unsigned int credit_music = 0;
+
+        memset(&probe, 0, sizeof(probe));
+        CHECK(yt2_intro_init(&credit_intro, &pictures, &world, credits_emit,
+                             poll_credits_r, &probe) == YT2_STATUS_OK);
+        CHECK(yt2_titlemenu_init(&titlemenu, &credit_intro, 0u) ==
+              YT2_STATUS_OK);
+        CHECK(yt2_titlemenu_run(&titlemenu) == YT2_INTRO_TRANSITION_QUIT);
+        for (unsigned int i = 0; i < credit_intro.audio_count; i++) {
+            if (credit_intro.audio[i].op == YT2_INTRO_AUDIO_MUSIC &&
+                credit_intro.audio[i].id == 1u) {
+                credit_music++;
+            }
+        }
+        CHECK(credit_music == 1u);
+        CHECK(probe.seen.frames > 0u);
+        yt2_intro_free(&credit_intro);
     }
 
     yt2_intro_free(&intro);

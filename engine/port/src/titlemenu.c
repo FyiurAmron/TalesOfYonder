@@ -123,8 +123,9 @@ menu_top:
             if (hit == 3) {
                 return YT2_INTRO_TRANSITION_EMBARK;
             }
-            /* Hit 4 (B1 fn_01488, the credits screen) is unported:
-               fall through instead of fading to nothing. */
+            if (hit == 4) {
+                goto credits;
+            }
             if (hit == 5) {
                 goto instructions;
             }
@@ -142,8 +143,9 @@ menu_top:
             if (key == 'E') {
                 return YT2_INTRO_TRANSITION_EMBARK;
             }
-            /* 'R' (B1 fn_01488, the credits screen) is unported:
-               fall through to the idle count like unknown keys. */
+            if (key == 'R') {
+                goto credits;
+            }
             if (key == 'I') {
                 goto instructions;
             }
@@ -184,6 +186,10 @@ menu_top:
 instructions:
     yt2_intro_fade_out(intro);
     yt2_intro_attract(intro);
+    goto menu_top;
+credits:
+    yt2_intro_fade_out(intro);
+    yt2_intro_credits(intro);
     goto menu_top;
 }
 
