@@ -36,6 +36,14 @@ history. Read it first and follow it; if this file ever disagrees with it,
   outputs to `build/<kind>/`. This applies to throwaway scripts too.
 - **No build artifacts in commits.** If you must invoke an assembler manually,
   target `build/tmp/`.
+- **Clean up after yourself.** Every finished run, subagent, and scratch
+  experiment HAS TO remove its files afterwards if it is done: delete its
+  `build/tmp/` worktrees and scratch dirs and its `build/runs/` run dirs
+  (`git worktree remove` + prune for registered worktrees), kill any
+  game/process instances it spawned, and
+  leave no orphaned branches or background jobs behind. Work that is still
+  needed must be committed or clearly handed off before cleanup — never
+  leave a wiped-but-uncommitted mess for the next run to rediscover.
 - **History**: only the latest commit on `dev` may be amended/squashed without
   asking; see "Branching and pushes" for the rest.
 - MASM is historic only: the frozen MASM source stays in the reference
