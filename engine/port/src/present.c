@@ -218,6 +218,88 @@ int yt2_present_pace(yt2_presenter *presenter, yt2_folder_out *out,
     return yt2_folder_out_commit(out);
 }
 
+int yt2_present_audio_sample(yt2_presenter *presenter, yt2_folder_out *out,
+                             unsigned int id, uint32_t offset, uint32_t pit)
+{
+    int length;
+
+    if (presenter == NULL || presenter->scratch == NULL || out == NULL) {
+        return YT2_STATUS_ERROR;
+    }
+    length = yt2_audio_encode_sample(presenter->scratch +
+                                         YT2_FRAME_HEADER_SIZE,
+                                     presenter->scratch_size -
+                                         YT2_FRAME_HEADER_SIZE,
+                                     id, offset, pit);
+    if (emit(presenter, out, YT2_FAMILY_AUDIO, YT2_CODEC_RAW, length) !=
+        YT2_STATUS_OK) {
+        return YT2_STATUS_ERROR;
+    }
+    return yt2_folder_out_commit(out);
+}
+
+int yt2_present_audio_opl_timed(yt2_presenter *presenter, yt2_folder_out *out,
+                                unsigned int port, unsigned int count,
+                                const yt2_opl_timed_write *writes)
+{
+    int length;
+
+    if (presenter == NULL || presenter->scratch == NULL || out == NULL) {
+        return YT2_STATUS_ERROR;
+    }
+    length = yt2_audio_encode_opl_batch_timed(presenter->scratch +
+                                                  YT2_FRAME_HEADER_SIZE,
+                                              presenter->scratch_size -
+                                                  YT2_FRAME_HEADER_SIZE,
+                                              port, count, writes);
+    if (emit(presenter, out, YT2_FAMILY_AUDIO, YT2_CODEC_RAW, length) !=
+        YT2_STATUS_OK) {
+        return YT2_STATUS_ERROR;
+    }
+    return yt2_folder_out_commit(out);
+}
+
+int yt2_present_audio_speaker(yt2_presenter *presenter, yt2_folder_out *out,
+                              unsigned int gate, unsigned int divisor,
+                              uint32_t pit)
+{
+    int length;
+
+    if (presenter == NULL || presenter->scratch == NULL || out == NULL) {
+        return YT2_STATUS_ERROR;
+    }
+    length = yt2_audio_encode_speaker(presenter->scratch +
+                                          YT2_FRAME_HEADER_SIZE,
+                                      presenter->scratch_size -
+                                          YT2_FRAME_HEADER_SIZE,
+                                      gate, divisor, pit);
+    if (emit(presenter, out, YT2_FAMILY_AUDIO, YT2_CODEC_RAW, length) !=
+        YT2_STATUS_OK) {
+        return YT2_STATUS_ERROR;
+    }
+    return yt2_folder_out_commit(out);
+}
+
+int yt2_present_audio_ctrl(yt2_presenter *presenter, yt2_folder_out *out,
+                           unsigned int on)
+{
+    int length;
+
+    if (presenter == NULL || presenter->scratch == NULL || out == NULL) {
+        return YT2_STATUS_ERROR;
+    }
+    length = yt2_audio_encode_ctrl(presenter->scratch +
+                                       YT2_FRAME_HEADER_SIZE,
+                                   presenter->scratch_size -
+                                       YT2_FRAME_HEADER_SIZE,
+                                   44100u, 0u, on);
+    if (emit(presenter, out, YT2_FAMILY_AUDIO, YT2_CODEC_RAW, length) !=
+        YT2_STATUS_OK) {
+        return YT2_STATUS_ERROR;
+    }
+    return yt2_folder_out_commit(out);
+}
+
 int yt2_present_frame(yt2_presenter *presenter, yt2_folder_out *out,
                       const yt2_surface *surface, const yt2_palette *palette,
                       int force_keyframe, uint32_t tick)

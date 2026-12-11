@@ -379,6 +379,21 @@ static void test_room_gate(void)
         room.fade_level = 63;
     }
 
+    /* Sector music (fn_1591E): crossing into sector 21 (x 40..79,
+       y 24..47) plays its table id (live room word, fn_PlayMusic's
+       v_MusicId) on relocate, once; the v_94A1 save word is never
+       touched by the sector leg. */
+    save.party.x = 40u;
+    save.party.y = 24u;
+    save.party.music_id = 9u;
+    CHECK(yt2_room_relocate(&room) == YT2_STATUS_OK);
+    CHECK(room.sector_music == 4u);
+    CHECK(save.party.music_id == 9u);
+    room.sector_music = 7u;
+    CHECK(yt2_room_relocate(&room) == YT2_STATUS_OK);
+    CHECK(room.sector_music == 7u);
+    CHECK(save.party.music_id == 9u);
+
     /* Cursor-free by design: mask B1's pointer before hashing pixels. */
     for (y = 0u; y < ROOM_CURSOR_H; y++) {
         for (x = 0u; x < ROOM_CURSOR_W; x++) {

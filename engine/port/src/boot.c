@@ -196,6 +196,193 @@ int yt2_boot_palette(const yt2_world *world, yt2_boot_scene scene,
     return YT2_STATUS_OK;
 }
 
+static int boot_lower(int c)
+{
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+/* fn_07010: byte-wise tail scan. A '/' dispatches the next byte
+   (case-folded); P/B/W consume their letter, N consumes N then
+   requires contiguous O then M/S; unknown letters re-examine as
+   plain bytes (so "//P" still dispatches P). Signed-count loop:
+   a dispatch at the last byte reads the terminator (no match). */
+void yt2_boot_switches_scan(const char *tail, size_t len,
+                            yt2_boot_switches *out)
+{
+    size_t i = 0u;
+
+    if (tail == NULL || out == NULL) {
+        return;
+    }
+    while (i < len) {
+        char c = tail[i++];
+
+        if (c != '/') {
+            continue;
+        }
+        if (i >= len) {
+            return;
+        }
+        switch (boot_lower((unsigned char)tail[i])) {
+        case 'p':
+            out->p = 1;
+            i++;
+            break;
+        case 'b':
+            out->b = 1;
+            i++;
+            break;
+        case 'w':
+            out->w = 1;
+            i++;
+            break;
+        case 'n':
+            i++;
+            if (i >= len) {
+                return;
+            }
+            if (boot_lower((unsigned char)tail[i]) != 'o') {
+                break;
+            }
+            i++;
+            if (i >= len) {
+                return;
+            }
+            if (boot_lower((unsigned char)tail[i]) == 'm') {
+                out->no_music = 1;
+                i++;
+            } else if (boot_lower((unsigned char)tail[i]) == 's') {
+                out->no_sfx = 1;
+                i++;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static char boot_env_at(const char *s, size_t i)
+{
+    /* Past-the-end reads see the DOS NUL terminator. */
+    size_t len = 0u;
+
+    while (s[len] != '\0') {
+        len++;
+    }
+    return i < len ? s[i] : '\0';
+}
+
+static int boot_hexval(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+/* sub_SoundParseEnv + SBFMDRV validation (see boot.h). The A/I
+   field scans are case-insensitive over the whole BLASTER value;
+   the game decode weights raw (c-'0') bytes 256/16/1 with no
+   validation, the driver hex-parses properly and accepts only
+   {220,240,260,280}. DMA is never parsed by either. */
+void yt2_boot_sound_decide(const char *sound, const char *blaster,
+                           yt2_boot_sound *out)
+{
+    size_t a = 0u;
+    size_t i;
+    int have_a = 0;
+    int have_i = 0;
+    unsigned int base = 0u;
+
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->port = 0x220u;
+    out->fm_port = 0x228u;
+    out->irq = 7u;
+    /* Native B2 default: with no DOS sound env at all (both
+       variables absent), synthesize the canonical pair the
+       shipped launchers used to export (A220 I7, FM 228h), so
+       yt2p-play DIR has usable music/SFX out of the box. Either
+       variable present (even empty) applies the B1 rules below
+       strictly, honoring an explicit operator setting. */
+    if (sound == NULL && blaster == NULL) {
+        out->gate_ok = 1;
+        out->driver_ok = 1;
+        out->enabled = 1;
+        return;
+    }
+    if (sound == NULL || blaster == NULL) {
+        return;
+    }
+    for (i = 0u; blaster[i] != '\0'; i++) {
+        if (!have_a && boot_lower((unsigned char)blaster[i]) == 'a') {
+            a = i;
+            have_a = 1;
+        }
+        if (!have_i && boot_lower((unsigned char)blaster[i]) == 'i') {
+            char n = boot_env_at(blaster, i + 1u);
+
+            out->irq = (unsigned int)(uint8_t)(n - '0');
+            have_i = 1;
+        }
+    }
+    if (!have_a) {
+        return;
+    }
+    {
+        static const unsigned int weights[3] = {256u, 16u, 1u};
+        unsigned int k;
+
+        out->port = 0u;
+        for (k = 0u; k < 3u; k++) {
+            char c = boot_env_at(blaster, a + 1u + k);
+
+            out->port = (out->port +
+                         (unsigned int)(uint8_t)(c - '0') * weights[k]) &
+                        0xFFFFu;
+        }
+    }
+    if (!have_i) {
+        return;
+    }
+    out->gate_ok = 1;
+    {
+        unsigned int k;
+        int ok = 1;
+
+        base = 0u;
+        for (k = 0u; k < 3u; k++) {
+            int v = boot_hexval(boot_env_at(blaster, a + 1u + k));
+
+            if (v < 0) {
+                ok = 0;
+                break;
+            }
+            base = base * 16u + (unsigned int)v;
+        }
+        if (ok && (base == 0x220u || base == 0x240u || base == 0x260u ||
+                   base == 0x280u)) {
+            out->driver_ok = 1;
+            out->fm_port = base + 8u;
+        }
+    }
+    out->enabled = out->gate_ok && out->driver_ok;
+}
+
+void yt2_boot_sound_env(yt2_boot_sound *out)
+{
+    yt2_boot_sound_decide(getenv("SOUND"), getenv("BLASTER"), out);
+}
+
 int yt2_boot_enhanced_value(const char *mode)
 {
     return mode != NULL && strcmp(mode, "enhanced") == 0;

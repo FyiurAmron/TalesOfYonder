@@ -170,6 +170,7 @@ typedef struct yt2_world {
     yt2_map maps[YT2_WORLD_MAPS_COUNT];
     char names[YT2_WORLD_MAP_NAMES_COUNT][YT2_WORLD_MAP_NAME_LENGTH + 1u];
     yt2_palette palettes[YT2_WORLD_PALETTES_COUNT];
+    uint32_t sfx_offsets[80]; /* VOC signature offsets in file order */
 } yt2_world;
 
 int yt2_world_load(const char *path, yt2_world *world);
@@ -184,6 +185,10 @@ const yt2_map *yt2_world_map(const yt2_world *world, unsigned int map);
 const yt2_tile *yt2_world_tile(const yt2_world *world, unsigned int map_x,
                                unsigned int map_y, unsigned int tile_x,
                                unsigned int tile_y);
+
+/* Seam sample offset for an SFX id (DS:0CF51h table equivalent):
+   the (id-1)-th VOC signature offset in WORLD.DAT, 0 out of range. */
+uint32_t yt2_world_sfx_offset(const yt2_world *world, unsigned int id);
 
 /* The map's name, or "" when the descriptor has no valid name index. */
 const char *yt2_world_map_name(const yt2_world *world, const yt2_map *map);

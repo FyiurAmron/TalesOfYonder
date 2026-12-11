@@ -204,6 +204,10 @@ typedef struct yt2_room {
     uint16_t cd_sky;
     int gathered;
     uint16_t cd_rotation;
+    uint16_t sector_cache;      /* v_0C42: last sector music index */
+    uint16_t sector_music;      /* fn_1591E live track (v_MusicId via
+                                   fn_PlayMusic; never the save word
+                                   v_94A1 at party header +0x52) */
     uint16_t sky;               /* live E0-FF window offset in the
                                    scene palette record (one step
                                    behind v_9581) */
@@ -379,6 +383,10 @@ int yt2_room_camp_allowed(const yt2_room *room);
 
 /* One game tick: countdowns, gates, rotation/sky/scene events. */
 int yt2_room_tick(yt2_room *room);
+
+/* fn_1591E: on sector change, load the sector music id into the
+   party music word (and trigger playback in the live port). */
+void yt2_room_sector_music(yt2_room *room);
 
 /* True when the rotator stepped on the last tick (caller re-presents). */
 int yt2_room_tick_dirty(const yt2_room *room);

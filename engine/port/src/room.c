@@ -3446,6 +3446,9 @@ static void room_cell_actions(yt2_room *room, yt2_surface *dst,
             room->last_sfx = 0x0Au;
             room_load_window(room);
             room_stamp_window(room);
+            /* The reload is a fn_10BF6 relocate: its tail runs the
+               sector-music check (fn_1591E) for the new cells. */
+            yt2_room_sector_music(room);
             yt2_room_render(room, dst);
             if (present != NULL) {
                 present(context);
@@ -3489,6 +3492,10 @@ static void room_post_move(yt2_room *room, yt2_surface *dst,
         (int)room->party->y >= room->origin_y + 0x45) {
         room_load_window(room);
         room_stamp_window(room);
+        /* fn_10BF6's tail runs fn_1591E on a window reload: a walk
+           across a sector boundary changes the live sector track
+           here, not only on teleports/embarks. */
+        yt2_room_sector_music(room);
         yt2_room_render(room, dst);
         if (present != NULL) {
             present(context);
@@ -3987,6 +3994,7 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
     }
     room_stamp_window(room);
     yt2_room_probe_neighbours(room);
+    yt2_room_sector_music(room);
     /* fn_0FF27: enable the clock gates with full countdowns. */
     room->gates = YT2_ROOM_GATE_CLOCK | YT2_ROOM_GATE_ROTATION;
     room->sky = YT2_ROOM_EMBARK_SKY;
@@ -4011,6 +4019,37 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
     return YT2_STATUS_OK;
 }
 
+/* Sector music table (DGROUP CE4Bh dword: WORLD 0x71048, 120
+   u16 ids; ends exactly at the item struct table). fn_1591E
+   plays the sector track directly and never writes the saved
+   music word (v_94A1, written only by map-change fn_0A4B6 from
+   the map record), so the id rides as a pending play request
+   for the host loop instead of into party->music_id. */
+#define ROOM_SECTOR_MUSIC_OFFSET 0x71048u
+
+void yt2_room_sector_music(yt2_room *room)
+{
+    unsigned int index;
+    size_t at;
+
+    if (room == NULL || room->party == NULL || room->world == NULL ||
+        room->world->bytes == NULL) {
+        return;
+    }
+    index = (room->party->y / 24u) * 20u + (room->party->x / 40u);
+    if (index >= 120u || index == room->sector_cache) {
+        return;
+    }
+    room->sector_cache = (uint16_t)index;
+    at = ROOM_SECTOR_MUSIC_OFFSET + (size_t)index * 2u;
+    if (at + 2u <= room->world->size) {
+        /* fn_1591E plays the sector track directly (fn_PlayMusic ->
+           v_MusicId); the v_94A1 save word is untouched, so the live
+           id rides the room, not the party block. */
+        room->sector_music = room_read16(room->world->bytes + at);
+    }
+}
+
 void yt2_room_mark_visited(yt2_room *room)
 {
     if (room != NULL && room->party != NULL) {
@@ -4031,6 +4070,7 @@ int yt2_room_relocate(yt2_room *room)
        window invalidates the retained view line. */
     room_gather_view(room);
     room_occlude_view(room);
+    yt2_room_sector_music(room);
     return YT2_STATUS_OK;
 }
 

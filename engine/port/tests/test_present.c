@@ -111,13 +111,13 @@ int test_present(void)
     yt2_presenter presenter;
     yt2_surface surface;
     yt2_palette palette;
-    uint8_t types[24];
-    uint16_t rows[24];
-    uint8_t codecs[24];
-    int8_t dys[24];
-    uint8_t families[24];
-    uint32_t tickns[24];
-    uint16_t paces[24];
+    uint8_t types[26];
+    uint16_t rows[26];
+    uint8_t codecs[26];
+    int8_t dys[26];
+    uint8_t families[26];
+    uint32_t tickns[26];
+    uint16_t paces[26];
     size_t count = 0u;
 
     CHECK(yt2_presenter_init(NULL) == YT2_STATUS_ERROR);
@@ -135,7 +135,7 @@ int test_present(void)
     /* First present: set_mode, full palette, every row, tick, end. */
     CHECK(yt2_present_frame(&presenter, &out, &surface, &palette, 0, 0u) ==
           YT2_STATUS_OK);
-    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 24u, &count));
+    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 26u, &count));
     CHECK(count == 6u);
     CHECK(types[0] == YT2_VIDEO_SET_MODE && types[1] == YT2_VIDEO_PALETTE &&
           types[2] == YT2_VIDEO_RECT && types[3] == YT2_VIDEO_RECT &&
@@ -150,7 +150,7 @@ int test_present(void)
     /* Unchanged: a tick stamp, then frame_end. */
     CHECK(yt2_present_frame(&presenter, &out, &surface, &palette, 0, 1u) ==
           YT2_STATUS_OK);
-    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 24u, &count));
+    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 26u, &count));
     CHECK(count == 8u);
     CHECK(types[6] == YT2_TICK_TICK && types[7] == YT2_VIDEO_FRAME_END);
     CHECK(families[6] == YT2_FAMILY_TICK && tickns[6] == 1u);
@@ -159,7 +159,7 @@ int test_present(void)
     palette.rgb[100 * 3u] = 0x22u;
     CHECK(yt2_present_frame(&presenter, &out, &surface, &palette, 0, 2u) ==
           YT2_STATUS_OK);
-    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 24u, &count));
+    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 26u, &count));
     CHECK(count == 11u);
     CHECK(types[8] == YT2_VIDEO_PALETTE && types[9] == YT2_TICK_TICK &&
           types[10] == YT2_VIDEO_FRAME_END);
@@ -169,7 +169,7 @@ int test_present(void)
     surface.pixels[32u] = 9u;
     CHECK(yt2_present_frame(&presenter, &out, &surface, &palette, 0, 42u) ==
           YT2_STATUS_OK);
-    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 24u, &count));
+    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 26u, &count));
     CHECK(count == 14u);
     CHECK(types[11] == YT2_VIDEO_RECT && rows[11] == 1u &&
           types[12] == YT2_TICK_TICK && types[13] == YT2_VIDEO_FRAME_END);
@@ -178,7 +178,7 @@ int test_present(void)
     /* Forced keyframe: mode, full palette and every row again. */
     CHECK(yt2_present_frame(&presenter, &out, &surface, &palette, 1, 43u) ==
           YT2_STATUS_OK);
-    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 24u, &count));
+    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 26u, &count));
     CHECK(count == 20u);
     CHECK(types[14] == YT2_VIDEO_SET_MODE && types[15] == YT2_VIDEO_PALETTE &&
           types[16] == YT2_VIDEO_RECT && types[17] == YT2_VIDEO_RECT &&
@@ -190,10 +190,32 @@ int test_present(void)
     CHECK(yt2_present_pace(NULL, NULL, 55u) == YT2_STATUS_ERROR);
     CHECK(yt2_present_pace(&presenter, &out, 55u) == YT2_STATUS_OK);
     CHECK(yt2_present_pace(&presenter, &out, 0x10000u) == YT2_STATUS_ERROR);
-    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 24u, &count));
+    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 26u, &count));
     CHECK(count == 21u);
     CHECK(types[20] == YT2_TICK_PACE && families[20] == YT2_FAMILY_TICK &&
           paces[20] == 55u && codecs[20] == YT2_CODEC_RAW);
+
+    /* Live AUDIO records ride alone, committed per call. */
+    CHECK(yt2_present_audio_sample(NULL, NULL, 3u, 0x09FFE6u, 99u) ==
+          YT2_STATUS_ERROR);
+    CHECK(yt2_present_audio_sample(&presenter, &out, 3u, 0x09FFE6u,
+                                   5u * 65535u) == YT2_STATUS_OK);
+    CHECK(yt2_present_audio_ctrl(&presenter, &out, 1u) == YT2_STATUS_OK);
+    /* Speaker beep pair (fn_SeamSpeakerOn/Off): on with the game
+       divisor, off with divisor 0, 4 ticks later. */
+    CHECK(yt2_present_audio_speaker(NULL, NULL, 1u, 662u, 99u) ==
+          YT2_STATUS_ERROR);
+    CHECK(yt2_present_audio_speaker(&presenter, &out, 1u, 662u,
+                                    5u * 65535u) == YT2_STATUS_OK);
+    CHECK(yt2_present_audio_speaker(&presenter, &out, 0u, 0u,
+                                    9u * 65535u) == YT2_STATUS_OK);
+    CHECK(read_frames(tmp, types, rows, codecs, dys, families, tickns, paces, 26u, &count));
+    CHECK(count == 25u);
+    CHECK(types[21] == YT2_AUDIO_SAMPLE && families[21] == YT2_FAMILY_AUDIO &&
+          codecs[21] == YT2_CODEC_RAW);
+    CHECK(types[22] == YT2_AUDIO_CTRL && families[22] == YT2_FAMILY_AUDIO);
+    CHECK(types[23] == YT2_AUDIO_SPEAKER && families[23] == YT2_FAMILY_AUDIO &&
+          types[24] == YT2_AUDIO_SPEAKER && families[24] == YT2_FAMILY_AUDIO);
 
     /* Whole-screen pans: scroll plus residue, or plain rows. */
     {

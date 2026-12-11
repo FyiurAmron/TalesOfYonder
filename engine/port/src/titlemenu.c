@@ -165,7 +165,11 @@ menu_top:
                     music_on = 1;
                     yt2_intro_music_service(intro);
                 }
-            } else if (key != 0x13u) {
+            } else if (key == 0x13u) {
+                /* Ctrl-S SFX toggle (fn_0D36C): gated on the SFX
+                   present bit, which the shipped driver never sets,
+                   so shipped play makes this a no-op either way. */
+            } else {
                 /* Unknown keys fall through to the idle count below. */
             }
         } else {

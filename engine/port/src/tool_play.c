@@ -9,6 +9,13 @@
  *   yt2p-play DIR [--scene N] [--cursor X,Y] [--frames N] [--tick-ms N]
  *       [--spelltext] [--no-intro] [--pin-dos-time N]
  *
+ * Native invocation is yt2p-play DIR: B1 compatibility switches
+ * (/B /W /NOM /NOS /P) are accepted and scanned per fn_07010, but
+ * /B is not mandatory, and with neither SOUND nor BLASTER set the
+ * boot decision synthesizes the canonical sound env (see
+ * yt2_boot_sound_decide). Explicit SOUND/BLASTER values and the
+ * /NOM /NOS masks are honored either way.
+ *
  * --spelltext reads the F3 detail EFFECT lines live from WORLD.DAT (files
  * 6+7) instead of the frozen vanilla bytes, so a spelltext-patched world
  * (tools/yt2_spelltext.py) shows its descriptions.  --no-intro skips the
@@ -41,6 +48,7 @@
  */
 
 #include "yt2/boot.h"
+#include "yt2/music.h"
 #include "yt2/ingamemenu.h"
 #include "yt2/catalog.h"
 #include "yt2/classes.h"
@@ -92,6 +100,8 @@ typedef struct play_options {
     uint16_t pin_time;
     int spelltext;
     int no_intro;
+    int no_flag_w;
+    yt2_boot_switches switches; /* B1 /B /W /P /NOM /NOS tokens */
 } play_options;
 
 typedef struct play_state {
@@ -182,6 +192,13 @@ typedef struct play_state {
     int map_open; /* M/W: modal overhead map (fn_0CE82/fn_123E9) */
     int map_parchment; /* W: fn_123E9 parchment instead of fn_1217B */
     int help_open; /* F8 clue-book browser (fn_00952) over the session */
+    yt2_music music; /* SBFMDRV sequencer (fn_PlayMusic/fn_MusicService) */
+    yt2_boot_sound sound; /* boot env decision (fn_SoundInit) */
+    yt2_boot_switches switches; /* B1 /NOM /NOS masks */
+    unsigned int music_id_seen; /* party v_94A1 snapshot at last tick */
+    unsigned int music_hdr54_seen; /* party v_94A3 snapshot at last tick */
+    unsigned int sector_music_seen; /* last fn_1591E sector track played */
+    unsigned int sector_index_seen; /* v_0C42 snapshot at last tick */
     int help_from_menu; /* opened over the D-menu: restore on close */
     int help_restore_frame; /* opened over create/roster: frame restore */
     int have_help_click;
@@ -255,6 +272,8 @@ static int parse_options(int argc, char **argv, play_options *options)
     options->pin_time = 0u;
     options->spelltext = 0;
     options->no_intro = 0;
+    options->no_flag_w = 0;
+    memset(&options->switches, 0, sizeof(options->switches));
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
             if (!parse_unsigned(argv[++i], &options->scene) ||
@@ -299,6 +318,12 @@ static int parse_options(int argc, char **argv, play_options *options)
             options->spelltext = 1;
         } else if (strcmp(argv[i], "--no-intro") == 0) {
             options->no_intro = 1;
+        } else if (strcmp(argv[i], "--no-flag-w") == 0) {
+            options->no_flag_w = 1;
+        } else if (argv[i][0] == '/') {
+            /* B1 switch token (fn_07010 tail scan, per-token). */
+            yt2_boot_switches_scan(argv[i], strlen(argv[i]),
+                                   &options->switches);
         } else {
             fprintf(stderr, "yt2p-play: unknown argument %s\n", argv[i]);
             return 0;
@@ -1176,6 +1201,11 @@ static void play_intro_poll(yt2_intro_input *input, void *user)
     }
 }
 
+/* fn_SpeakerBeep pair (gate on/off, 4 BIOS ticks apart); defined
+   with the session SFX emitter below. */
+static void play_emit_speaker_pair(yt2_presenter *presenter,
+                                   yt2_folder_out *out, uint32_t pit);
+
 static int play_intro_emit(const uint8_t *frame, const uint8_t *palette,
                            unsigned long tick, void *user)
 {
@@ -1191,6 +1221,28 @@ static int play_intro_emit(const uint8_t *frame, const uint8_t *palette,
 
         printf("play: audio %lu %s %u\n", event->tick,
                play_intro_audio_name(event->op), event->id);
+        /* Live AUDIO beside the log: SFX samples payload-identical
+           to the seam's; MUSIC/STOP drive the SBFMDRV sequencer
+           (ctrl records come from its flush, seam-ordered). */
+        if (event->op == YT2_INTRO_AUDIO_SFX) {
+            (void)yt2_present_audio_sample(
+                bridge->presenter, bridge->out, event->id,
+                yt2_world_sfx_offset(&state->world, event->id),
+                (uint32_t)event->tick * 65535u);
+            if (event->id == 3u && !bridge->intro->sfx_on) {
+                play_emit_speaker_pair(bridge->presenter, bridge->out,
+                                       (uint32_t)event->tick * 65535u);
+            }
+        } else if (event->op == YT2_INTRO_AUDIO_MUSIC) {
+            yt2_music_play(&state->music, &state->world, event->id,
+                           (uint32_t)event->tick * 65535u);
+        } else if (event->op == YT2_INTRO_AUDIO_MUSIC_STOP) {
+            yt2_music_stop(&state->music);
+        } else if (event->op == YT2_INTRO_AUDIO_MUSIC_SERVICE) {
+            yt2_music_set_pending(&state->music,
+                                  bridge->intro->pending_music);
+            yt2_music_service(&state->music, &state->world, NULL, 1);
+        }
     }
     if (yt2_surface_blit(&state->surface, 0, 0, frame, PLAY_WIDTH,
                          PLAY_HEIGHT) != YT2_STATUS_OK) {
@@ -1201,12 +1253,14 @@ static int play_intro_emit(const uint8_t *frame, const uint8_t *palette,
     if (yt2_folder_out_take_wrapped(bridge->out)) {
         bridge->force = 1;
     }
+    yt2_music_advance(&state->music, (uint32_t)tick * 65535u);
     if (yt2_present_frame(bridge->presenter, bridge->out, &state->surface,
                           &state->palette, bridge->force,
                           (uint32_t)tick) != YT2_STATUS_OK) {
         bridge->failed = 1;
         return 1;
     }
+    yt2_music_flush(&state->music);
     bridge->force = 0;
     (*bridge->presented)++;
     if (bridge->quit || bridge->failed) {
@@ -1328,8 +1382,15 @@ static int session_present(play_state *state, yt2_folder_out *out,
             return YT2_STATUS_ERROR;
         }
     }
-    return yt2_present_frame(presenter, out, &state->frame, &state->palette,
-                             force, state->tick);
+    {
+        int result = yt2_present_frame(presenter, out, &state->frame,
+                                       &state->palette, force,
+                                       state->tick);
+
+        /* Seam order: OPL batches + ctrl flush after the frame. */
+        yt2_music_flush(&state->music);
+        return result;
+    }
 }
 
 /* yt2_room_present_fn: the room presents every frame it composes. */
@@ -1356,38 +1417,82 @@ static void explore_delay(unsigned int ticks, void *context)
     yt2_sleep_ms(ticks * PLAY_TICK_MS);
 }
 
+/* Live AUDIO sample emission beside the printf log (seam
+   fn_SeamPlaySFX shape): payload byte-identical to B1 for the same
+   logical effect; PIT synthesized from the logical tick. */
+/* fn_SpeakerBeep pair: gate on at the game divisor (1193182/1800 =
+   662), gate off 4 BIOS ticks later. Struck when effect 3 is
+   requested with the SFX bank off (v_SoundState bit 3 clear); the
+   sample record still rides first (the seam stub is
+   unconditional) and the client drops the pair when it holds the
+   VOC block. */
+static void play_emit_speaker_pair(yt2_presenter *presenter,
+                                   yt2_folder_out *out, uint32_t pit)
+{
+    (void)yt2_present_audio_speaker(presenter, out, 1u, 662u, pit);
+    (void)yt2_present_audio_speaker(presenter, out, 0u, 0u,
+                                    pit + 4u * 65535u);
+}
+
+static void play_emit_sfx(play_state *state, unsigned int id,
+                          uint32_t tick)
+{
+    if (state->session_out != NULL && state->session_presenter != NULL) {
+        (void)yt2_present_audio_sample(
+            state->session_presenter, state->session_out, id,
+            yt2_world_sfx_offset(&state->world, id), tick * 65535u);
+        if (id == 3u &&
+            (state->save.party.sound_state & 0x08u) == 0u) {
+            play_emit_speaker_pair(state->session_presenter,
+                                   state->session_out, tick * 65535u);
+        }
+    }
+}
+
 static void session_drain_sfx(play_state *state)
 {
     if (state->session_mode == 1) {
         unsigned int count = yt2_create_sfx_count(&state->create);
 
         while (state->create_sfx_seen < count) {
-            printf("play: audio %u sfx %u\n", state->tick,
-                   yt2_create_sfx(&state->create, state->create_sfx_seen));
+            unsigned int id =
+                yt2_create_sfx(&state->create, state->create_sfx_seen);
+
+            printf("play: audio %u sfx %u\n", state->tick, id);
+            play_emit_sfx(state, id, state->tick);
             state->create_sfx_seen++;
         }
     } else if (state->session_mode == 2) {
         unsigned int count = yt2_roster_sfx_count(&state->roster);
 
         while (state->roster_sfx_seen < count) {
-            printf("play: audio %u sfx %u\n", state->tick,
-                   yt2_roster_sfx(&state->roster, state->roster_sfx_seen));
+            unsigned int id =
+                yt2_roster_sfx(&state->roster, state->roster_sfx_seen);
+
+            printf("play: audio %u sfx %u\n", state->tick, id);
+            play_emit_sfx(state, id, state->tick);
             state->roster_sfx_seen++;
         }
     } else if (state->session_mode == 4) {
         unsigned int count = yt2_ingamemenu_sfx_count(&state->ingamemenu);
 
         while (state->ingamemenu_sfx_seen < count) {
-            printf("play: audio %u sfx %u\n", state->tick,
-                   yt2_ingamemenu_sfx(&state->ingamemenu, state->ingamemenu_sfx_seen));
+            unsigned int id = yt2_ingamemenu_sfx(
+                &state->ingamemenu, state->ingamemenu_sfx_seen);
+
+            printf("play: audio %u sfx %u\n", state->tick, id);
+            play_emit_sfx(state, id, state->tick);
             state->ingamemenu_sfx_seen++;
         }
     } else if (state->session_mode == 3 && state->have_combat) {
         unsigned int count = yt2_combat_sfx_count(&state->combat);
 
         while (state->combat_sfx_seen < count) {
-            printf("play: audio %u sfx %u\n", state->tick,
-                   yt2_combat_sfx_at(&state->combat, state->combat_sfx_seen));
+            unsigned int id =
+                yt2_combat_sfx_at(&state->combat, state->combat_sfx_seen);
+
+            printf("play: audio %u sfx %u\n", state->tick, id);
+            play_emit_sfx(state, id, state->tick);
             state->combat_sfx_seen++;
         }
     }
@@ -2087,6 +2192,7 @@ static void session_key(play_state *state, const yt2_input_event *event,
                 state->room.last_sfx != 0u) {
                 printf("play: audio %u sfx %u\n", state->tick,
                        state->room.last_sfx);
+                play_emit_sfx(state, state->room.last_sfx, state->tick);
             }
             /* Door bump: the room flagged loc_01236; paint the
                fn_0784D lock info through the combat layer. */
@@ -2349,6 +2455,7 @@ static void session_click(play_state *state, int x, int y, int right,
             if (state->room.last_sfx != 0u) {
                 printf("play: audio %u sfx %u\n", state->tick,
                        state->room.last_sfx);
+                play_emit_sfx(state, state->room.last_sfx, state->tick);
             }
             if (state->combat.menu_requested) {
                 /* Disk verb: nest the menu like D (no repaint). */
@@ -2498,14 +2605,60 @@ static int run_ingamemenu(play_state *state, yt2_folder_out *out,
    only when v_5060/v_505E guards are clear (NEWGAME-confirm clears them;
    create/roster quit-to-title keeps the roster); B2's call sites encode
    that: menu EXIT_MENU (NEWGAME-confirmed) resets, session ends don't. */
+/*
+ * Boot sound state onto a fresh or loaded party (fn_SoundInit +
+ * fn_1B9D0 live-state preservation). Fresh: env decision writes
+ * sound_state present bits (0003 canonical, 0040 driver-refused,
+ * 0000 gate-failed) and the 0x82/0x84 words (1 with sound else 3).
+ * Loaded: /NOM /NOS masks clear the present bits so the menu
+ * toggles stay inert like B1. Bit 3 (SFX on) is unreachable with
+ * the shipped driver in both cases.
+ */
+static void play_apply_boot_sound(play_state *state, int fresh)
+{
+    yt2_party *party = &state->save.party;
+
+    if (fresh) {
+        uint16_t low = 0u;
+
+        if (state->sound.enabled) {
+            low = 0x03u;
+        } else if (state->sound.gate_ok) {
+            low = 0x40u;
+        }
+        party->sound_state =
+            (uint16_t)((party->sound_state & 0xFF00u) | low);
+        if (state->save.bytes != NULL) {
+            uint8_t *b = state->save.bytes + YT2_SAVE_PARTY_OFFSET;
+            uint8_t v = state->sound.gate_ok ? 1u : 3u;
+
+            b[0x82u] = v;
+            b[0x84u] = v;
+            b[0x86u] = (uint8_t)low;
+            b[0x87u] = (uint8_t)(party->sound_state >> 8);
+        }
+    } else {
+        if (state->switches.no_music) {
+            party->sound_state &= (uint16_t)~0x03u;
+        }
+        if (state->switches.no_sfx) {
+            party->sound_state &= (uint16_t)~0x0Cu;
+        }
+    }
+}
+
 static int play_title_reset(play_state *state)
 {
     if (state == NULL || !state->have_save) {
         return YT2_STATUS_ERROR;
     }
     yt2_save_free(&state->save);
-    if (yt2_save_start(&state->world, &state->save) != YT2_STATUS_OK ||
-        yt2_save_write(&state->save, state->save_path) != YT2_STATUS_OK) {
+    if (yt2_save_start(&state->world, &state->save) != YT2_STATUS_OK) {
+        state->have_save = 0;
+        return YT2_STATUS_ERROR;
+    }
+    play_apply_boot_sound(state, 1);
+    if (yt2_save_write(&state->save, state->save_path) != YT2_STATUS_OK) {
         state->have_save = 0;
         return YT2_STATUS_ERROR;
     }
@@ -2525,6 +2678,7 @@ static int play_boot_resume(play_state *state, const yt2_boot_plan *plan)
 
     if (plan->curgame &&
         yt2_save_load(state->save_path, &state->save) == YT2_STATUS_OK) {
+        play_apply_boot_sound(state, 0);
         return 1;
     }
     for (i = 0u; i < YT2_INGAMEMENU_SLOTS; i++) {
@@ -2534,6 +2688,7 @@ static int play_boot_resume(play_state *state, const yt2_boot_plan *plan)
         snprintf(path, sizeof(path), "%s/SAVGAME%u", state->game_dir,
                  i + 1u);
         if (yt2_save_load(path, &state->save) == YT2_STATUS_OK) {
+            play_apply_boot_sound(state, 0);
             return 1;
         }
     }
@@ -2581,6 +2736,61 @@ static int run_session(play_state *state, yt2_folder_out *out,
 
         yt2_sleep_ms(options->tick_ms);
         state->tick++;
+        /* Menu music toggle edge (sub_0FB19): sync the sequencer
+           gate from party sound_state bit 1, stopping on off. */
+        if (state->music.enabled !=
+            ((state->save.party.sound_state & 2u) != 0u)) {
+            int on = (state->save.party.sound_state & 2u) != 0u;
+
+            yt2_music_set_enabled(&state->music, on);
+            if (!on) {
+                yt2_music_stop(&state->music);
+            }
+        }
+        /* Map-change music (fn_10BF6 head + fn_1591E tail, polled):
+           a relocate/embark/transfer/mark-return during the previous
+           input pass changed the sector track or a party music word.
+           B1 stops the live track when its id matches the words in
+           force at the relocate (the old words for a transfer,
+           which stores its words after fn_10BF6; the new words for
+           an embark load or mark return, which store first), then
+           plays the new sector track directly. The new party words
+           are left to the music service like B1 (fn_MusicService):
+           when the sector track ends, the service picks v_94A1
+           inside scene 1A4h..474h, else v_94A3. The stop/sector
+           handling runs before the advance so no further notes of
+           the stopped track are emitted. */
+        if (state->room.sector_music != state->sector_music_seen ||
+            state->room.sector_cache != state->sector_index_seen ||
+            state->save.party.music_id != state->music_id_seen ||
+            state->save.party.hdr54 != state->music_hdr54_seen) {
+            unsigned int live = state->music.music_id;
+
+            if (live != 0u &&
+                (live == state->music_id_seen ||
+                 live == state->music_hdr54_seen ||
+                 live == state->save.party.music_id ||
+                 live == state->save.party.hdr54)) {
+                yt2_music_stop(&state->music);
+            }
+            /* fn_1591E keys on the sector index (v_0C42), so a
+               crossing into an adjacent sector with the same track
+               id still replays it. */
+            if (state->room.sector_music != state->sector_music_seen ||
+                state->room.sector_cache != state->sector_index_seen) {
+                state->sector_music_seen = state->room.sector_music;
+                state->sector_index_seen = state->room.sector_cache;
+                yt2_music_play(&state->music, &state->world,
+                               state->room.sector_music,
+                               state->tick * 65535u);
+            }
+            state->music_id_seen = state->save.party.music_id;
+            state->music_hdr54_seen = state->save.party.hdr54;
+        }
+        /* SBFMDRV sequencer + MusicService per BIOS tick. */
+        yt2_music_advance(&state->music, state->tick * 65535u);
+        yt2_music_service(&state->music, &state->world, &state->save.party,
+                          1);
         if (yt2_folder_in_take_wrapped(in)) {
             state->hello_sent = 0;
         }
@@ -2782,6 +2992,11 @@ static int run_session(play_state *state, yt2_folder_out *out,
                 if (yt2_ingamemenu_did_load(&state->ingamemenu)) {
                     uint16_t seed = play_seed(state);
 
+                    /* B1's menu load stops the music before reading
+                       the save (loc_0EFAF fn_MusicStop ahead of the
+                       party-block load); the embark sector play and
+                       the music service pick the new track after. */
+                    yt2_music_stop(&state->music);
                     printf("play: explore start\n");
                     if (yt2_room_init(&state->room, &state->world,
                                       &state->pictures, &state->save,
@@ -2864,6 +3079,9 @@ static int run_session(play_state *state, yt2_folder_out *out,
             } else {
                 uint16_t seed = play_seed(state);
 
+                if (yt2_ingamemenu_did_load(&state->ingamemenu)) {
+                    yt2_music_stop(&state->music);
+                }
                 if (yt2_room_init(&state->room, &state->world,
                                   &state->pictures, &state->save,
                                   &state->save.party,
@@ -3140,6 +3358,7 @@ static void play_title_cluebook(play_state *state, yt2_folder_in *in,
             }
         }
         state->detail_tick++;
+        yt2_music_advance(&state->music, state->tick * 65535u);
         if (state->rotation_countdown > 0u) {
             state->rotation_countdown--;
         }
@@ -3168,6 +3387,7 @@ static void play_title_cluebook(play_state *state, yt2_folder_in *in,
                 *running = 0;
                 break;
             }
+            yt2_music_flush(&state->music);
             (*presented)++;
             dirty = 0;
         }
@@ -3192,7 +3412,8 @@ int main(int argc, char **argv)
     if (argc < 2 || !parse_options(argc, argv, &options)) {
         fprintf(stderr,
                 "usage: %s DIR [--scene N] [--cursor X,Y] [--frames N] "
-                "[--tick-ms N] [--spelltext] [--no-intro]\n",
+                "[--tick-ms N] [--pin-dos-time N] [--spelltext] [--no-intro] "
+                "[/B] [/W] [/NOM] [/NOS]\n",
                 argv[0]);
         return 2;
     }
@@ -3202,6 +3423,13 @@ int main(int argc, char **argv)
     state.cursor_x = options.cursor_x;
     state.cursor_y = options.cursor_y;
     state.spelltext = options.spelltext;
+    state.pin_time_on = options.pin_time_on;
+    state.pin_time = options.pin_time;
+    state.switches = options.switches;
+    yt2_boot_sound_env(&state.sound);
+    if (state.switches.no_music) {
+        state.sound.enabled = 0;
+    }
     state.rotation_countdown = PLAY_ROTATION_TICKS;
     state.rotation_phase = 0u;
     clamp_cursor(&state);
@@ -3241,6 +3469,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "yt2p-play: cannot start the session\n");
         goto done;
     }
+    if (yt2_music_init(&state.music) != YT2_STATUS_OK) {
+        fprintf(stderr, "yt2p-play: cannot start the session\n");
+        goto done;
+    }
+    yt2_music_set_fm_port(&state.music, state.sound.fm_port);
+    yt2_music_set_enabled(&state.music, state.sound.enabled);
+    yt2_music_attach(&state.music, &presenter, &out);
     if (!options.no_intro) {
         play_intro_bridge bridge;
         yt2_intro intro;
@@ -3295,8 +3530,15 @@ int main(int argc, char **argv)
                written straight back before anything shows; CURGAME
                is never read. */
             if (yt2_save_start(&state.world, &state.save) !=
-                    YT2_STATUS_OK ||
-                yt2_save_write(&state.save, state.save_path) !=
+                YT2_STATUS_OK) {
+                fprintf(stderr, "yt2p-play: cannot start the party\n");
+                goto done;
+            }
+            play_apply_boot_sound(&state, 1);
+            /* fn_1B9D0 creates CURGAME (truncating it) before the
+               slot scan (sub_01D84), so a short slot file aborts
+               with code 11 leaving CURGAME empty, like vanilla. */
+            if (yt2_file_save(state.save_path, state.save.bytes, 0u) !=
                     YT2_STATUS_OK) {
                 fprintf(stderr, "yt2p-play: cannot start the party\n");
                 goto done;
@@ -3332,6 +3574,12 @@ int main(int argc, char **argv)
             goto done;
         }
         bridge.intro = &intro;
+        /* /W is the canonical default (CH2.BAT); --no-flag-w reaches
+           the bare-/B variant. /P is parsed but inert, exactly as
+           shipped (start clears the bit before any consumer). */
+        if (options.no_flag_w) {
+            intro.flag_w = 0;
+        }
         /* Live play lets the client draw the pointer. */
         intro.engine_cursor = 0;
         if (state.have_vbe) {
@@ -3463,6 +3711,14 @@ int main(int argc, char **argv)
                    embarking. */
                 if (assigned == 0u) {
                     printf("play: audio %u sfx 3\n", state.tick);
+                    (void)yt2_present_audio_sample(
+                        &presenter, &out, 3u,
+                        yt2_world_sfx_offset(&state.world, 3u),
+                        state.tick * 65535u);
+                    if ((state.save.party.sound_state & 0x08u) == 0u) {
+                        play_emit_speaker_pair(&presenter, &out,
+                                               state.tick * 65535u);
+                    }
                 } else {
                     uint16_t seed = play_seed(&state);
 
@@ -3771,6 +4027,7 @@ int main(int argc, char **argv)
             state.last_press_tick = state.tick;
         }
         state.detail_tick++;
+        yt2_music_advance(&state.music, state.tick * 65535u);
         if (state.rotation_countdown > 0u) {
             state.rotation_countdown--;
         }
@@ -3791,6 +4048,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "yt2p-play: cannot present\n");
                 break;
             }
+            yt2_music_flush(&state.music);
             presented++;
             printf("play: present %u scene %u sel %u", presented, state.scene,
                    play_sel(&state));

@@ -21,7 +21,8 @@
  * right-click all mean continue when bit 2 is set.
  *
  * Options: A cycles game speed 5/1/9 (sub_0F356), M toggles music, U toggles
- * sound effects (both state-only until the M9 audio engine), D confirms
+ * sound effects (music/SFX on-off bits gate the session
+ * emitters), D confirms
  * quit to DOS, N confirms return to the menu, S opens the save slot list, L
  * the load slot list, O is a no-op (fn_00000 always returns 1, so fn_1BFFC
  * is dead code). Six save slots (SAVGAME1..6); each slot record carries the

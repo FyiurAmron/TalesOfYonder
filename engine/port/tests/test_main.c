@@ -30,6 +30,7 @@ int test_cluebook(void);
 int test_create(void);
 int test_paperdoll(void);
 int test_room(void);
+int test_music(void);
 
 int main(void)
 {
@@ -61,6 +62,7 @@ int main(void)
     test_create();
     test_paperdoll();
     test_room();
+    test_music();
     if (test_failures != 0) {
         fprintf(stderr, "yt2p-tests: %d failure(s)\n", test_failures);
         return 1;

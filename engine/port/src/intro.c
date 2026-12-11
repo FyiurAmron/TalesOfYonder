@@ -1574,6 +1574,7 @@ void yt2_intro_gate_star(yt2_intro *intro, unsigned int hold)
     yt2_intro_load_palette(intro, 0u);
     yt2_intro_fade_out(intro);
     yt2_intro_clear(intro, YT2_INTRO_DRAW_WORK);
+    intro->pending_music = 1u; /* sub_06280: [v_511A] = 1 */
     intro->countdown_a_on = 1;
     for (pic = 17u; pic <= 22u && !intro->stop; pic++) {
         unsigned int wait;

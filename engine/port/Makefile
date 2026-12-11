@@ -18,7 +18,7 @@ LIB_SOURCES := src/boot.c src/ingamemenu.c src/catalog.c src/classes.c \
                src/items.c \
                src/lists.c src/lore_tables.c src/weapon_table.c src/mapview.c src/titlemenu.c src/monster_detail.c \
                src/monsters.c src/palette.c src/pcx.c \
-               src/party.c src/pictures.c src/present.c src/protocol.c \
+               src/party.c src/pictures.c src/present.c src/protocol.c src/music.c \
                src/room.c \
                src/savefile.c src/spell_detail.c src/spells.c src/surface.c \
                src/item_detail.c \
@@ -32,7 +32,7 @@ TEST_SOURCES := tests/test_boot.c tests/test_ingamemenu.c tests/test_catalog.c \
                 tests/test_main.c tests/test_mapview.c \
                 tests/test_monster_detail.c tests/test_monsters.c \
                 tests/test_palette.c tests/test_party.c tests/test_pictures.c \
-                tests/test_present.c tests/test_protocol.c tests/test_room.c \
+                tests/test_present.c tests/test_protocol.c tests/test_room.c tests/test_music.c \
                 tests/test_savefile.c tests/test_spells.c tests/test_surface.c \
                 tests/test_text.c tests/test_transport.c tests/test_walkthrough.c \
                 tests/test_world.c

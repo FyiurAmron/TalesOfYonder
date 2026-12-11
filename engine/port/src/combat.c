@@ -10633,6 +10633,7 @@ static int combat_camp_rest(yt2_combat *combat,
             break;
         }
         yt2_dialogue_camp_advance(party, 0x3Cu);
+        yt2_room_sector_music(combat->room);
         hours++;
     }
     if ((room->f5064 & 0x1000u) != 0u) {
@@ -11577,6 +11578,7 @@ static int combat_cast_execute_record(yt2_combat *combat,
         if (!combat->cast_cursor_armed) {
             combat_camp_fade(combat, 0, present, context);
             yt2_dialogue_camp_advance(party, 0x1E0u);
+            yt2_room_sector_music(combat->room);
             if (formal) {
                 combat_rest_receipt(combat, 8u, 0u, 1);
             } else {

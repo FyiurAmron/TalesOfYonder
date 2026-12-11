@@ -193,6 +193,12 @@ static int test_real(void)
     CHECK(world.size > YT2_WORLD_PREFIX_SIZE);
     CHECK(world.bytes != NULL && world.tiles != NULL);
     CHECK(world.size == 1796340u);
+    /* SFX VOC signature offsets (seam DS:0CF51h equivalent). */
+    CHECK(yt2_world_sfx_offset(&world, 3u) == 0x09FFE6u);
+    CHECK(yt2_world_sfx_offset(&world, 5u) == 0x0A076Au);
+    CHECK(yt2_world_sfx_offset(&world, 0u) == 0u);
+    CHECK(yt2_world_sfx_offset(&world, 81u) == 0u);
+    CHECK(world.sfx_offsets[79] != 0u);
 
     for (unsigned int index = 0; index < YT2_WORLD_TILES_COUNT; index++) {
         if (world.tiles[index].terrain != 0u ||

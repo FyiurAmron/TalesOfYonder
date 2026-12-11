@@ -255,10 +255,13 @@ int main(int argc, char **argv)
     yt2_intro_transition transition;
     int no_cursor = 0;
     int flag_p = 0;
+    int no_flag_w = 0;
+    yt2_boot_switches switches;
     int result = 1;
     int i;
 
     memset(&context, 0, sizeof(context));
+    memset(&switches, 0, sizeof(switches));
     context.emit.cap = 8000u;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -274,6 +277,13 @@ int main(int argc, char **argv)
             no_cursor = 1;
         } else if (strcmp(argv[i], "--flag-p") == 0) {
             flag_p = 1;
+        } else if (strcmp(argv[i], "--no-flag-w") == 0) {
+            no_flag_w = 1;
+        } else if (argv[i][0] == '/' && argv[i][1] != '\0' &&
+                   pictures_path != NULL) {
+            /* B1 switch token (fn_07010): accepted, /W is the
+               default here; /NOM /NOS /P recorded by the scan. */
+            yt2_boot_switches_scan(argv[i], strlen(argv[i]), &switches);
         } else if (pictures_path == NULL) {
             pictures_path = argv[i];
         } else if (world_path == NULL) {
@@ -324,6 +334,10 @@ int main(int argc, char **argv)
     if (flag_p) {
         intro.flag_p = 1;
     }
+    if (no_flag_w) {
+        intro.flag_w = 0;
+    }
+    (void)switches; /* /P inert here (--flag-p is the extension) */
     if (yt2_titlemenu_init(&titlemenu, &intro, 0u) != YT2_STATUS_OK) {
         fprintf(stderr, "yt2p-intro: cannot init menu\n");
         goto done;

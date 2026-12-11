@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "yt2/boot.h"
+#include <string.h>
 
 typedef struct boot_expectation {
     yt2_boot_scene scene;
@@ -119,6 +120,81 @@ static void test_boot_plan(void)
     CHECK(plan.kind == YT2_BOOT_PLAN_FULL);
 }
 
+/* fn_07010 tail scan + fn_SoundInit env decision (pure tables). */
+static void test_boot_switches_sound(void)
+{
+    yt2_boot_switches sw;
+    yt2_boot_sound snd;
+
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan(" /W /B", 6u, &sw);
+    CHECK(sw.w && sw.b && !sw.p && !sw.no_music && !sw.no_sfx);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("/WB", 3u, &sw); /* only W (one letter) */
+    CHECK(sw.w && !sw.b);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("/PNOM", 5u, &sw); /* only P */
+    CHECK(sw.p && !sw.no_music);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("//p", 3u, &sw); /* re-dispatch */
+    CHECK(sw.p);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("FOO/BAR", 7u, &sw); /* mid-token */
+    CHECK(sw.b);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("-W --W", 6u, &sw); /* dash forms: none */
+    CHECK(!sw.w);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("/NoM /NOS", 9u, &sw);
+    CHECK(sw.no_music && sw.no_sfx);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("/NOMS", 5u, &sw); /* NOM only */
+    CHECK(sw.no_music && !sw.no_sfx);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("/N /NO /NOX /NX", 14u, &sw);
+    CHECK(!sw.no_music && !sw.no_sfx);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("/", 1u, &sw);
+    CHECK(!sw.p && !sw.b && !sw.w && !sw.no_music && !sw.no_sfx);
+    memset(&sw, 0, sizeof(sw));
+    yt2_boot_switches_scan("/X/b", 4u, &sw); /* unknown ignored */
+    CHECK(sw.b && !sw.w);
+
+    /* Both absent: native default synthesizes the canonical pair. */
+    yt2_boot_sound_decide(NULL, NULL, &snd);
+    CHECK(snd.enabled && snd.gate_ok && snd.driver_ok);
+    CHECK(snd.fm_port == 0x228u && snd.port == 0x220u && snd.irq == 7u);
+    /* Either absent alone: explicit env honored strictly (below). */
+    /* SOUND present-empty passes; BLASTER empty fails the gate. */
+    yt2_boot_sound_decide("", "", &snd);
+    CHECK(!snd.enabled && !snd.gate_ok);
+    yt2_boot_sound_decide(NULL, "A220 I7", &snd);
+    CHECK(!snd.enabled && !snd.gate_ok);
+    yt2_boot_sound_decide("x", NULL, &snd);
+    CHECK(!snd.enabled && !snd.gate_ok);
+    /* Canonical pair. */
+    yt2_boot_sound_decide("", "A220 I7 D1 H5 T6", &snd);
+    CHECK(snd.enabled && snd.fm_port == 0x228u && snd.irq == 7u);
+    CHECK(snd.port == 0x220u);
+    /* A240 -> stream port 248. */
+    yt2_boot_sound_decide("", "A240 I5", &snd);
+    CHECK(snd.enabled && snd.fm_port == 0x248u && snd.irq == 5u);
+    /* No I-field: gate fails despite a perfect base (row 4). */
+    yt2_boot_sound_decide("", "A220", &snd);
+    CHECK(!snd.enabled && !snd.gate_ok && snd.port == 0x220u);
+    /* Invalid bases: gate passes, driver refuses (row 6). */
+    yt2_boot_sound_decide("", "A999 I7", &snd);
+    CHECK(snd.gate_ok && !snd.driver_ok && !snd.enabled);
+    yt2_boot_sound_decide("", "A22X I7", &snd);
+    CHECK(snd.gate_ok && !snd.driver_ok && !snd.enabled);
+    /* Lowercase fields accepted; I10 stores irq 1. */
+    yt2_boot_sound_decide("", "a260 i10", &snd);
+    CHECK(snd.enabled && snd.fm_port == 0x268u && snd.irq == 1u);
+    /* First-I trap: the I in HI5 wins over the real field. */
+    yt2_boot_sound_decide("", "HI5 A240 I7", &snd);
+    CHECK(snd.enabled && snd.fm_port == 0x248u && snd.irq == 5u);
+}
+
 int test_boot(void)
 {
     const char *pictures_path = getenv("YT2_PICTURES");
@@ -128,6 +204,7 @@ int test_boot(void)
     yt2_surface surface;
 
     test_boot_plan();
+    test_boot_switches_sound();
 
     for (int scene = 0; scene < (int)YT2_BOOT_SCENE_COUNT; scene++) {
         CHECK(boot_expected[scene].scene == (yt2_boot_scene)scene);

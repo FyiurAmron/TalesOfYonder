@@ -6,6 +6,8 @@
 #include "yt2/surface.h"
 #include "yt2/world.h"
 
+#include <stddef.h>
+
 /*
  * The static scenes of the start-up sequence.  The original fades between
  * them and plays the animated story cutscene in between; this module composes
@@ -65,6 +67,52 @@ int yt2_boot_enhanced(void);
 
 /* The same decision for an explicit mode value (pure, for tests). */
 int yt2_boot_enhanced_value(const char *mode);
+
+/*
+ * B1 command-line switches (fn_07010): the PSP tail is scanned
+ * byte-wise; any '/' dispatches one case-folded letter (p/b/w/n).
+ * /NOM and /NOS need contiguous N-O-M/S. Bits accumulate by OR.
+ * /P is set then cleared by start before any consumer (dead bit);
+ * /B is the CH2.BAT batch gate; native tools accept it but do not
+ * require it. Parsed here, applied by tools.
+ */
+typedef struct yt2_boot_switches {
+    int p;
+    int b;
+    int w;
+    int no_music; /* /NOM */
+    int no_sfx;   /* /NOS */
+} yt2_boot_switches;
+
+/* Scan a DOS tail (bytes, explicit length) into *out (accumulating). */
+void yt2_boot_switches_scan(const char *tail, size_t len,
+                            yt2_boot_switches *out);
+
+/*
+ * Sound boot decision (fn_SoundInit over sub_SoundParseEnv +
+ * SBFMDRV env validation): the game gate searches SOUND= then
+ * BLASTER= (A-base decode + a following I-field must exist);
+ * the resident driver accepts only FM bases {220,240,260,280}
+ * (stream port = base+8). Both variables absent (NULL)
+ * synthesizes the canonical native default (A220 I7); either
+ * present (even empty) applies the B1 rules strictly.
+ * enabled = gate && driver.
+ */
+typedef struct yt2_boot_sound {
+    int gate_ok;
+    int driver_ok;
+    int enabled;
+    unsigned int port;    /* game-decoded A-base (stored, unused) */
+    unsigned int fm_port; /* stream port (base+8 when driver_ok) */
+    unsigned int irq;
+} yt2_boot_sound;
+
+/* Pure decision for explicit env values (NULL = variable absent). */
+void yt2_boot_sound_decide(const char *sound, const char *blaster,
+                           yt2_boot_sound *out);
+
+/* getenv("SOUND")/getenv("BLASTER") wrapper. */
+void yt2_boot_sound_env(yt2_boot_sound *out);
 
 /* Scan dir for CURGAME/SAVGAME1..6 (existence only; loading validates). */
 int yt2_boot_decide(const char *dir, yt2_boot_plan *plan);

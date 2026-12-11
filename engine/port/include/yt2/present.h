@@ -13,6 +13,7 @@
  */
 
 #include "yt2/palette.h"
+#include "yt2/protocol.h"
 #include "yt2/surface.h"
 #include "yt2/transport.h"
 
@@ -39,6 +40,25 @@ int yt2_present_hello(yt2_presenter *presenter, yt2_folder_out *out);
 /* Emit TICK pace(ms): the engine's milliseconds per tick. */
 int yt2_present_pace(yt2_presenter *presenter, yt2_folder_out *out,
                      unsigned int ms);
+
+/* Emit one AUDIO sample trigger (seam fn_SeamPlaySFX shape). */
+int yt2_present_audio_sample(yt2_presenter *presenter, yt2_folder_out *out,
+                             unsigned int id, uint32_t offset,
+                             uint32_t pit);
+
+/* Emit one AUDIO opl_batch_timed chunk (<=128 writes). */
+int yt2_present_audio_opl_timed(yt2_presenter *presenter, yt2_folder_out *out,
+                                unsigned int port, unsigned int count,
+                                const yt2_opl_timed_write *writes);
+
+/* Emit one AUDIO speaker record (fn_SeamSpeakerOn/Off shape). */
+int yt2_present_audio_speaker(yt2_presenter *presenter, yt2_folder_out *out,
+                              unsigned int gate, unsigned int divisor,
+                              uint32_t pit);
+
+/* Emit AUDIO ctrl (44100 Hz, fmt 0) with the on/off state. */
+int yt2_present_audio_ctrl(yt2_presenter *presenter, yt2_folder_out *out,
+                           unsigned int on);
 
 /*
  * Present one frame: set_mode when forced or the size changed, the palette

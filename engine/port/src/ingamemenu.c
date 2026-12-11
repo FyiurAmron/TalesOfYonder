@@ -599,7 +599,8 @@ static void camp_music(yt2_ingamemenu *ingamemenu)
     }
 }
 
-/* sub_0FB61: toggle sound effects (state-only until the audio engine). */
+/* sub_0FB61: toggle sound effects; the session emitter gates
+   its speaker fallback on this bit (fn_PlaySFX). */
 static void camp_sound_toggle(yt2_ingamemenu *ingamemenu)
 {
     if ((ingamemenu->party->sound_state & YT2_INGAMEMENU_SOUND_SFX_PRESENT) == 0u) {

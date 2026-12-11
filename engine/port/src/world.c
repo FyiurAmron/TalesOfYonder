@@ -75,6 +75,20 @@ int yt2_world_parse(const uint8_t *bytes, size_t size, yt2_world *world)
         return YT2_STATUS_ERROR;
     }
 
+    {
+        static const char voc_sig[] = "Creative Voice File\x1A";
+        unsigned int found = 0u;
+
+        for (size_t at = 0u; at + sizeof(voc_sig) - 1u <= size; at++) {
+            if (memcmp(world->bytes + at, voc_sig,
+                       sizeof(voc_sig) - 1u) == 0) {
+                if (found < 80u) {
+                    world->sfx_offsets[found] = (uint32_t)at;
+                }
+                found++;
+            }
+        }
+    }
     tiles = world->bytes;
     maps = tiles + YT2_WORLD_TILES_COUNT * YT2_WORLD_TILE_SIZE;
     names = maps + YT2_WORLD_MAPS_COUNT * YT2_WORLD_MAP_SIZE;
@@ -137,6 +151,14 @@ const yt2_tile *yt2_world_tile(const yt2_world *world, unsigned int map_x,
     row = map_y * YT2_WORLD_MAP_TILES_Y + tile_y;
     column = map_x * YT2_WORLD_MAP_TILES_X + tile_x;
     return &world->tiles[row * YT2_WORLD_TILES_X + column];
+}
+
+uint32_t yt2_world_sfx_offset(const yt2_world *world, unsigned int id)
+{
+    if (world == NULL || id == 0u || id > 80u) {
+        return 0u;
+    }
+    return world->sfx_offsets[id - 1u];
 }
 
 const char *yt2_world_map_name(const yt2_world *world, const yt2_map *map)

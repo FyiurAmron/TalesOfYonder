@@ -170,6 +170,7 @@ typedef struct yt2_intro {
      * consumed when the menu is reached.
      */
     int esc_hit;
+    unsigned int pending_music; /* v_511A scripted track id */
     int have_last;              /* emission dedup (B1 presents only changes) */
     uint8_t last_frame[YT2_INTRO_WIDTH * YT2_INTRO_HEIGHT];
     uint8_t last_palette[YT2_PALETTE_SIZE];
