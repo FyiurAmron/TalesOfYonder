@@ -126,6 +126,9 @@ static void combat_flush_staged(yt2_combat *combat);
 static int combat_toll_transform(yt2_combat *combat, unsigned int from,
                                  unsigned int to);
 static int combat_toll_off(yt2_combat *combat, unsigned int t);
+static uint8_t *combat_bolt_stage(yt2_combat *combat, unsigned int target,
+                                  unsigned int picid,
+                                  const uint8_t *shade_src);
 static int combat_transfer_attempt(yt2_combat *combat, unsigned int id,
                                    int *paint);
 static void combat_dialogue_save_party(yt2_combat *combat);
@@ -5717,6 +5720,253 @@ static void combat_password_resolve(yt2_combat *combat,
     (void)yt2_combat_repaint(combat, present, context);
 }
 
+/* fn_1AFF2 &1 arm -> fn_0D620 single-target path -> sub_0DCDB
+   staging: gate roll rand(100) <= 55h, then fixed damage per item
+   (25 GOLD 60; 26 SILVER 35 + poison; 27 BLUE 50 vs species 0Dh;
+   576 FLAMING OIL 40, explore volley of up to 3x3). The item is
+   consumed before staging (fn_179C4), even on a gate fail. */
+static void combat_potion_attack_resolve(yt2_combat *combat,
+                                         yt2_room_object *clicked,
+                                         yt2_room_present_fn present,
+                                         void *context)
+{
+    yt2_room *room = combat->room;
+    yt2_party *party = room->party;
+    unsigned int id = combat->password_target_item;
+    int formal = (room->f5064 & 0x1000u) != 0u;
+    yt2_room_object *target = NULL;
+    unsigned int hit_band = 0u;
+    unsigned int hit_code = 0u;
+    unsigned int damage = 0u;
+    uint16_t status = 0u;
+
+    if (formal) {
+        if (combat->target >= 0 &&
+            combat->target < (int)YT2_COMBAT_ENGAGED_MAX) {
+            target = &room->near_objects[combat->target];
+            if (target->id == 0u) {
+                target = NULL;
+            }
+        }
+    } else {
+        for (unsigned int b = 0u;
+             b < sizeof(combat_bands) / sizeof(combat_bands[0]); b++) {
+            unsigned int code;
+
+            hit_band = combat_bands[b];
+            code = yt2_room_column_hit(room, hit_band, &target);
+            hit_code = code;
+            if (code == 4u) {
+                break;
+            }
+            target = NULL;
+            if (code != 0u) {
+                break;
+            }
+        }
+    }
+    if (target != NULL || clicked != NULL) {
+        /* sub_0DA9F staging: missile pic 82 at the item's x slot
+           (27->0, 25->0x36, 576->0x69, else 0x9D), flight bands
+           to the hit band (formal: 0x31 only), then SFX 30. */
+        unsigned int slot = id == 0x1Bu   ? 0u
+                            : id == 0x19u ? 1u
+                            : id == 0x240u ? 2u
+                                           : 3u;
+        uint8_t *bg = combat_viewport_stash(combat);
+        uint8_t *canvas = combat_bolt_stage(combat, slot, 82u, NULL);
+
+        if (canvas != NULL && bg != NULL && present != NULL) {
+            if (formal) {
+                yt2_room_draw_missiles(room, combat->surface, canvas,
+                                       0x31u);
+                present(context);
+                combat_viewport_restore(combat, bg);
+                combat_delay(combat, 2u);
+            } else {
+                /* Unchecked 0x31 draw, then checked bands. */
+                yt2_room_draw_missiles(room, combat->surface, canvas,
+                                       0x31u);
+                present(context);
+                combat_viewport_restore(combat, bg);
+                combat_delay(combat, 2u);
+                for (unsigned int b = 0u;
+                     b < sizeof(combat_bands) /
+                             sizeof(combat_bands[0]);
+                     b++) {
+                    if (combat_bands[b] == hit_band) {
+                        yt2_room_draw_missiles(room, combat->surface,
+                                               canvas, combat_bands[b]);
+                        present(context);
+                        combat_viewport_restore(combat, bg);
+                        combat_delay(combat, 2u);
+                        break;
+                    }
+                }
+            }
+        }
+        free(canvas);
+        combat_sfx(combat, 30u);
+        free(bg);
+    }
+    (void)combat_transfer_consume(combat, id);
+    for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+        combat->quick_access[i].id = party->pool[i].id;
+        combat->quick_access[i].count = party->pool[i].count;
+    }
+    combat_dialogue_save_party(combat);
+    if (target != NULL &&
+        yt2_create_rand(&room->rng_seed, room->time_word, 100u) <= 0x55u) {
+        switch (id) {
+        case 25u:
+            damage = 60u;
+            break;
+        case 26u:
+            damage = 35u;
+            if ((target->vuln_status & 0x8000u) == 0u) {
+                status = 0x8000u;
+                target->step = 6u;
+                target->cooldown = 5u;
+                if (yt2_create_rand(&room->rng_seed, room->time_word,
+                                    100u) > 0x46u) {
+                    status = 0u;
+                }
+            }
+            break;
+        case 27u:
+            if (target->species == 0x0Du &&
+                (target->vuln_resist & 0x0200u) == 0u) {
+                damage = 50u;
+            }
+            break;
+        case 0x240u:
+            damage = 40u;
+            break;
+        default:
+            break;
+        }
+        combat->damage_roll = (uint16_t)damage;
+        combat->status_bits = status;
+        combat->resist_bits = 0x8000u;
+        combat_apply(combat, target);
+        if (id == 0x240u && !formal && damage != 0u) {
+            /* loc_0DC59 volley: three ballot columns by hit band,
+               staged 40 reapplied per hit. */
+            static const unsigned int ballots[4][3] = {
+                {0x18u, 0x23u, 0x27u},
+                {0x23u, 0x27u, 0x2Au},
+                {0x27u, 0x2Au, 0x2Du},
+                {0x2Au, 0x2Du, 0x30u},
+            };
+            unsigned int row = hit_band == 0x24u   ? 0u
+                               : hit_band == 0x28u ? 1u
+                               : hit_band == 0x2Bu ? 2u
+                                                   : 3u;
+
+            for (unsigned int b = 0u; b < 3u; b++) {
+                yt2_room_object *hit = NULL;
+
+                if (yt2_room_column_hit(room, ballots[row][b], &hit) ==
+                        4u &&
+                    hit != NULL) {
+                    combat->damage_roll = (uint16_t)damage;
+                    combat->status_bits = status;
+                    combat->resist_bits = 0x8000u;
+                    combat_apply(combat, hit);
+                }
+            }
+        }
+    }
+    if (target != NULL) {
+        if (id == 0x240u && !formal) {
+            /* Oil arm (loc_0D9E7): SFX 8, ten strikes (pics
+               120+) at the hit band with the monster shade, then
+               the death sweep. */
+            uint8_t *bg = combat_viewport_stash(combat);
+            const yt2_picture_group *group =
+                yt2_pictures_group(combat->pictures, 3u);
+
+            combat_sfx(combat, 8u);
+            if (group != NULL && bg != NULL && present != NULL) {
+                for (unsigned int i = 0u; i < 10u; i++) {
+                    const uint8_t *pic = yt2_picture_data(
+                        combat->pictures, 3u, 120u + i);
+
+                    if (pic != NULL) {
+                        yt2_room_draw_burst_pic(room, combat->surface,
+                                                pic, group->width,
+                                                group->height, hit_band,
+                                                target->shade);
+                        present(context);
+                        combat_viewport_restore(combat, bg);
+                        combat_delay(combat, 1u);
+                    }
+                }
+            }
+            free(bg);
+            for (unsigned int oi = 0u; oi < YT2_ROOM_OBJECT_SLOTS; oi++) {
+                yt2_room_object *obj = &room->objects[oi];
+
+                if (obj->id != 0u && (int16_t)obj->hp <= 0) {
+                    combat_credit(combat, obj);
+                    combat_clear_cell(combat, obj);
+                }
+            }
+        } else {
+            /* sub_0DBAA SFX 31 + target kill credit (loc_0D9DA). */
+            combat_sfx(combat, 31u);
+            if ((int16_t)target->hp <= 0) {
+                combat_credit(combat, target);
+                combat_clear_cell(combat, target);
+            }
+        }
+    }
+    if (!formal && target == NULL && clicked != NULL &&
+        (hit_code == 1u || hit_code == 2u)) {
+        if (id == 0x240u) {
+            /* Oil arm on a glancing hit (loc_0D97B): SFX 8, ten
+               strikes on the staged monster, death sweep. */
+            uint8_t *bg = combat_viewport_stash(combat);
+            const yt2_picture_group *group =
+                yt2_pictures_group(combat->pictures, 3u);
+
+            combat_sfx(combat, 8u);
+            if (group != NULL && bg != NULL && present != NULL) {
+                for (unsigned int i = 0u; i < 10u; i++) {
+                    const uint8_t *pic = yt2_picture_data(
+                        combat->pictures, 3u, 120u + i);
+
+                    if (pic != NULL) {
+                        yt2_room_draw_burst_pic(room, combat->surface,
+                                                pic, group->width,
+                                                group->height, hit_band,
+                                                clicked->shade);
+                        present(context);
+                        combat_viewport_restore(combat, bg);
+                        combat_delay(combat, 1u);
+                    }
+                }
+            }
+            free(bg);
+            for (unsigned int oi = 0u; oi < YT2_ROOM_OBJECT_SLOTS; oi++) {
+                yt2_room_object *obj = &room->objects[oi];
+
+                if (obj->id != 0u && (int16_t)obj->hp <= 0) {
+                    combat_credit(combat, obj);
+                    combat_clear_cell(combat, obj);
+                }
+            }
+        } else {
+            combat_sfx(combat, 31u); /* sub_0DBAA([514E]) */
+        }
+    }
+    combat->damage_roll = 0u;
+    combat->status_bits = 0u;
+    combat->resist_bits = 0u;
+    (void)yt2_combat_repaint(combat, present, context);
+}
+
+
 static int combat_password_target_click(yt2_combat *combat, int x, int y,
                                         int right,
                                         yt2_room_present_fn present,
@@ -5734,6 +5984,12 @@ static int combat_password_target_click(yt2_combat *combat, int x, int y,
     combat->member_page = 1;
     if (combat->password_target_kind == 0) {
         combat_keyring_resolve(combat, present, context);
+    } else if (combat->password_target_kind == 2) {
+        yt2_room_object *clicked = NULL;
+        unsigned int col = (unsigned int)((x - 8) / 8);
+
+        (void)yt2_room_column_hit(combat->room, col, &clicked);
+        combat_potion_attack_resolve(combat, clicked, present, context);
     } else {
         combat_password_resolve(combat, present, context);
     }
@@ -7053,8 +7309,9 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         return;
     }
     if ((id >= 0x12u && id <= 0x1Du) || id == 0x240u) {
-        /* Potions (fn_1AFF2 drink path, param-row word0 &2);
-           v_5162 (576) joins the range in B1. */
+        /* Potions (fn_1AFF2): word0&2 drinks via the member picker;
+           word0&1 (25/26/27/576) is a thrown attack via the
+           fn_199A8 target wait; v_5162 (576) joins the range. */
         if (row != NULL && (combat_read16(row) & 2u) != 0u) {
             combat->dialogue_picker_open = 1;
             combat->dialogue_picker_itemuse = 1;
@@ -7062,6 +7319,17 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
             combat->dialogue_picker_pack_member = pack_member;
             if (present != NULL) {
                 present(context);
+            }
+        } else if (row != NULL && (combat_read16(row) & 1u) != 0u) {
+            if ((combat->room->f5064 & 0x1000u) != 0u && id == 0x240u) {
+                /* Formal flask: buzz abort, not consumed. */
+                combat_sfx(combat, 3u);
+                if (present != NULL) {
+                    present(context);
+                }
+            } else {
+                (void)combat_password_target_begin(combat, 2, id,
+                                                    present, context);
             }
         }
         return;
@@ -13836,7 +14104,39 @@ static int combat_formal_click(yt2_combat *combat, int x, int y, int right,
     unsigned int hit;
 
     if (right) {
-        return YT2_STATUS_OK;
+        unsigned int region = chest_hit(formal_regions, 6u, x, y);
+
+        /* loc_065EF: strip portraits open that member's single pack
+           pane (fn_085CA); a valid quick cell runs fn_1789B use.
+           Every other formal right-press (invalid quick included)
+           ends at the engaged-monster repaint (fn_135B2); the sheet
+           and inspect pages are F-key / left-press arms in B1. */
+        if (region == 6u) {
+            unsigned int member;
+
+            if (yt2_room_portrait_hit(x, y, &member)) {
+                return combat_pack_open(combat, member, present, context);
+            }
+        } else if (region == 2u) {
+            yt2_party *party = combat->room->party;
+            unsigned int cell = chest_hit(quick_access_cells, 9u, x, y);
+
+            if ((party->explore_flags & 0x1000u) != 0u &&
+                cell >= 4u && cell <= 9u &&
+                combat->quick_access[cell - 4u].id != 0u &&
+                combat->chest_cursor == 0u) {
+                const uint8_t *def = NULL;
+                const uint8_t *row = NULL;
+                unsigned int id = combat->quick_access[cell - 4u].id;
+
+                if (combat_item(combat, id, &def, &row) == YT2_STATUS_OK &&
+                    yt2_dialogue_quick_usable(def, row)) {
+                    return combat_quick_right(combat, x, y, 0, present,
+                                              context);
+                }
+            }
+        }
+        return yt2_combat_repaint(combat, present, context);
     }
     hit = chest_hit(formal_regions, 6u, x, y);
     if (hit == 1u) {

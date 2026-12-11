@@ -448,14 +448,32 @@ unsigned int yt2_room_column_hit(yt2_room *room, unsigned int col,
  */
 void yt2_room_draw_missiles(yt2_room *room, yt2_surface *dst,
                             const uint8_t *canvas, unsigned int band);
-void yt2_room_blit_icon_clamped(yt2_surface *dst, const uint8_t *pic,
-                                unsigned int width, unsigned int height,
-                                int x, int y, int shade, int transparent);
-int16_t yt2_room_minimap_shade(const yt2_room *room, unsigned int index);
+
+/*
+ * Bolt-burst / rain-family pic strike (fn_1A0A9 mode 0x0A):
+ * faces-blit a group-3 picture at a flight band with the MA
+ * perspective, transparent 0xFF, shade-mapped by the caller's
+ * 6 table bytes (identity when the map head is zero).
+ */
 void yt2_room_draw_burst_pic(yt2_room *room, yt2_surface *dst,
                              const uint8_t *pic, unsigned int width,
                              unsigned int height, unsigned int band,
                              const uint8_t *shade_src);
+
+/*
+ * Minimap per-cell clamp shade (fn_17D5A table at 774Eh): base
+ * shades[2] with shades[3]/[4]/[5]/[6] overrides at fixed word
+ * indices; index = row*9+col over the 7x9 panel grid.
+ */
+int16_t yt2_room_minimap_shade(const yt2_room *room, unsigned int index);
+
+/*
+ * Clamped icon blit (fn_19E12 modes 3/2): per-pixel sub_1ABED
+ * clamp at `shade`; transparent skips 0xFF, opaque writes it.
+ */
+void yt2_room_blit_icon_clamped(yt2_surface *dst, const uint8_t *pic,
+                                unsigned int width, unsigned int height,
+                                int x, int y, int shade, int transparent);
 
 /*
  * fn_13056: the monster turn (damage-over-time ticks, same-axis

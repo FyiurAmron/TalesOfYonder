@@ -2092,6 +2092,137 @@ void yt2_room_draw_missiles(yt2_room *room, yt2_surface *dst,
     room_blit_faces(&blit, ROOM_PERSP_M7, band);
 }
 
+void yt2_room_draw_burst_pic(yt2_room *room, yt2_surface *dst,
+                             const uint8_t *pic, unsigned int width,
+                             unsigned int height, unsigned int band,
+                             const uint8_t *shade_src)
+{
+    room_blit blit;
+    const uint8_t *table;
+    unsigned int i;
+
+    if (room == NULL || dst == NULL || pic == NULL || width == 0u) {
+        return;
+    }
+    table = room_world_record(room, YT2_WORLD_PERSP_OFFSET,
+                              YT2_WORLD_PERSP_SIZE);
+    if (table == NULL) {
+        return;
+    }
+    blit.table = table;
+    blit.src = pic;
+    blit.src_size = (size_t)width * height;
+    blit.src_width = width;
+    blit.dst = dst;
+    blit.shade = (int)(int8_t)(room->blit_shade & 0xFF);
+    blit.clip = 0u;
+    blit.rng_seed = NULL;
+    blit.rng_time = 0u;
+    blit.transparent = 1;
+    for (i = 0u; i < 16u; i++) {
+        blit.shade_map[i] = 0u;
+    }
+    blit.have_shade_map = 0;
+    if (shade_src != NULL) {
+        for (i = 0u; i < 6u; i++) {
+            uint8_t b = shade_src[i];
+
+            blit.shade_map[i] =
+                (uint16_t)(((uint16_t)(b >> 4) << 8) | (b & 0x0Fu));
+        }
+        blit.have_shade_map = blit.shade_map[0] != 0u;
+    }
+    room_blit_faces(&blit, ROOM_PERSP_MA, band);
+}
+
+int16_t yt2_room_minimap_shade(const yt2_room *room, unsigned int index)
+{
+    /* fn_17D5A table fill: base shades[2], override word indices
+       (byte offsets /2) from shades[3]/[4]/[5]/[6]. */
+    static const uint8_t at3[12] = {4u, 12u, 14u, 20u, 24u, 28u,
+                                   34u, 38u, 42u, 48u, 50u, 58u};
+    static const uint8_t at4[8] = {13u, 21u, 23u, 29u,
+                                   33u, 39u, 41u, 49u};
+    static const uint8_t at5[4] = {22u, 30u, 32u, 40u};
+    unsigned int i;
+
+    if (room == NULL || index >= 63u) {
+        return 0;
+    }
+    for (i = 0u; i < 12u; i++) {
+        if (index == at3[i]) {
+            return room->shades[3];
+        }
+    }
+    for (i = 0u; i < 8u; i++) {
+        if (index == at4[i]) {
+            return room->shades[4];
+        }
+    }
+    for (i = 0u; i < 4u; i++) {
+        if (index == at5[i]) {
+            return room->shades[5];
+        }
+    }
+    if (index == 31u) {
+        return room->shades[6];
+    }
+    return room->shades[2];
+}
+
+void yt2_room_blit_icon_clamped(yt2_surface *dst, const uint8_t *pic,
+                                unsigned int width, unsigned int height,
+                                int x, int y, int shade, int transparent)
+{
+    int x0;
+    int y0;
+    unsigned int w = width;
+    unsigned int h = height;
+
+    if (dst == NULL || pic == NULL) {
+        return;
+    }
+    x0 = x < 0 ? -x : 0;
+    y0 = y < 0 ? -y : 0;
+    if (x0 > 0) {
+        if ((unsigned int)x0 >= w) {
+            return;
+        }
+        w -= (unsigned int)x0;
+    }
+    if (y0 > 0) {
+        if ((unsigned int)y0 >= h) {
+            return;
+        }
+        h -= (unsigned int)y0;
+    }
+    if (x + x0 >= (int)dst->width || y + y0 >= (int)dst->height) {
+        return;
+    }
+    if ((int)w > (int)dst->width - x - x0) {
+        w = (unsigned int)((int)dst->width - x - x0);
+    }
+    if ((int)h > (int)dst->height - y - y0) {
+        h = (unsigned int)((int)dst->height - y - y0);
+    }
+    for (unsigned int row = 0u; row < h; row++) {
+        const uint8_t *srcrow = pic +
+            (size_t)((unsigned int)y0 + row) * width + (size_t)x0;
+        uint8_t *dstrow = dst->pixels +
+            (size_t)(y + y0 + (int)row) * dst->stride +
+            (size_t)(x + x0);
+
+        for (unsigned int col = 0u; col < w; col++) {
+            uint8_t px = srcrow[col];
+
+            if (transparent && px == 0xFFu) {
+                continue;
+            }
+            dstrow[col] = room_shade_pixel(px, shade);
+        }
+    }
+}
+
 static uint16_t room_def16(const uint8_t *def, unsigned int at)
 {
     return room_read16(def + at);
@@ -4237,135 +4368,4 @@ int yt2_room_relocate(yt2_room *room)
     room_occlude_view(room);
     yt2_room_sector_music(room);
     return YT2_STATUS_OK;
-}
-
-void yt2_room_draw_burst_pic(yt2_room *room, yt2_surface *dst,
-                             const uint8_t *pic, unsigned int width,
-                             unsigned int height, unsigned int band,
-                             const uint8_t *shade_src)
-{
-    room_blit blit;
-    const uint8_t *table;
-    unsigned int i;
-
-    if (room == NULL || dst == NULL || pic == NULL || width == 0u) {
-        return;
-    }
-    table = room_world_record(room, YT2_WORLD_PERSP_OFFSET,
-                              YT2_WORLD_PERSP_SIZE);
-    if (table == NULL) {
-        return;
-    }
-    blit.table = table;
-    blit.src = pic;
-    blit.src_size = (size_t)width * height;
-    blit.src_width = width;
-    blit.dst = dst;
-    blit.shade = (int)(int8_t)(room->blit_shade & 0xFF);
-    blit.clip = 0u;
-    blit.rng_seed = NULL;
-    blit.rng_time = 0u;
-    blit.transparent = 1;
-    for (i = 0u; i < 16u; i++) {
-        blit.shade_map[i] = 0u;
-    }
-    blit.have_shade_map = 0;
-    if (shade_src != NULL) {
-        for (i = 0u; i < 6u; i++) {
-            uint8_t b = shade_src[i];
-
-            blit.shade_map[i] =
-                (uint16_t)(((uint16_t)(b >> 4) << 8) | (b & 0x0Fu));
-        }
-        blit.have_shade_map = blit.shade_map[0] != 0u;
-    }
-    room_blit_faces(&blit, ROOM_PERSP_MA, band);
-}
-
-int16_t yt2_room_minimap_shade(const yt2_room *room, unsigned int index)
-{
-    /* fn_17D5A table fill: base shades[2], override word indices
-       (byte offsets /2) from shades[3]/[4]/[5]/[6]. */
-    static const uint8_t at3[12] = {4u, 12u, 14u, 20u, 24u, 28u,
-                                   34u, 38u, 42u, 48u, 50u, 58u};
-    static const uint8_t at4[8] = {13u, 21u, 23u, 29u,
-                                   33u, 39u, 41u, 49u};
-    static const uint8_t at5[4] = {22u, 30u, 32u, 40u};
-    unsigned int i;
-
-    if (room == NULL || index >= 63u) {
-        return 0;
-    }
-    for (i = 0u; i < 12u; i++) {
-        if (index == at3[i]) {
-            return room->shades[3];
-        }
-    }
-    for (i = 0u; i < 8u; i++) {
-        if (index == at4[i]) {
-            return room->shades[4];
-        }
-    }
-    for (i = 0u; i < 4u; i++) {
-        if (index == at5[i]) {
-            return room->shades[5];
-        }
-    }
-    if (index == 31u) {
-        return room->shades[6];
-    }
-    return room->shades[2];
-}
-
-void yt2_room_blit_icon_clamped(yt2_surface *dst, const uint8_t *pic,
-                                unsigned int width, unsigned int height,
-                                int x, int y, int shade, int transparent)
-{
-    int x0;
-    int y0;
-    unsigned int w = width;
-    unsigned int h = height;
-
-    if (dst == NULL || pic == NULL) {
-        return;
-    }
-    x0 = x < 0 ? -x : 0;
-    y0 = y < 0 ? -y : 0;
-    if (x0 > 0) {
-        if ((unsigned int)x0 >= w) {
-            return;
-        }
-        w -= (unsigned int)x0;
-    }
-    if (y0 > 0) {
-        if ((unsigned int)y0 >= h) {
-            return;
-        }
-        h -= (unsigned int)y0;
-    }
-    if (x + x0 >= (int)dst->width || y + y0 >= (int)dst->height) {
-        return;
-    }
-    if ((int)w > (int)dst->width - x - x0) {
-        w = (unsigned int)((int)dst->width - x - x0);
-    }
-    if ((int)h > (int)dst->height - y - y0) {
-        h = (unsigned int)((int)dst->height - y - y0);
-    }
-    for (unsigned int row = 0u; row < h; row++) {
-        const uint8_t *srcrow = pic +
-            (size_t)((unsigned int)y0 + row) * width + (size_t)x0;
-        uint8_t *dstrow = dst->pixels +
-            (size_t)(y + y0 + (int)row) * dst->stride +
-            (size_t)(x + x0);
-
-        for (unsigned int col = 0u; col < w; col++) {
-            uint8_t px = srcrow[col];
-
-            if (transparent && px == 0xFFu) {
-                continue;
-            }
-            dstrow[col] = room_shade_pixel(px, shade);
-        }
-    }
 }

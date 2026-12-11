@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "yt2/combat.h"
+#include "yt2/create.h"
 #include "yt2/item_detail.h"
 #include "yt2/items.h"
 #include "yt2/party.h"
@@ -1262,6 +1263,179 @@ int test_combat(void)
         CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
                              &frames) == YT2_STATUS_OK);
         CHECK(fix.combat.pack_open == 0u);
+        test_formal_free(&fix);
+    }
+    /* Formal right-press (loc_065EF): strip portrait opens the
+       single pack pane; other right-presses end at the engaged
+       repaint. Pack 'M' (loc_08C5A) synthesizes the map item at
+       mapping tier; pack item-hold peeks the receipt (loc_08925). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        unsigned int before;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        party = fix.room.party;
+        party->roster[0].pack[0].id = 412u;
+        party->roster[0].pack[0].count = 1u;
+        /* Formal right-press on portrait 2 opens member 2's pane. */
+        CHECK(yt2_combat_click(&fix.combat, 80, 163, 1,
+                               test_present_count,
+                               &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.pack_open == 0x2000u);
+        CHECK(fix.combat.pack_current == 2u);
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.pack_open == 0u);
+        /* Formal right-press on the viewport repaints engaged. */
+        before = frames;
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 1,
+                               test_present_count,
+                               &frames) == YT2_STATUS_OK);
+        CHECK(frames > before);
+        CHECK(fix.combat.pack_open == 0u);
+        /* Explore pack: 'M' re-polls below the mapping tier. */
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.pack_open == 0x7800u);
+        CHECK(fix.combat.map_use_item == 0u);
+        CHECK(yt2_combat_key(&fix.combat, 'M', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.map_use_item == 0u);
+        /* At tier (mean bit 0x200) 'M' dispatches item 30. */
+        party->explore_flags |= 0x0200u;
+        CHECK(yt2_combat_click(&fix.combat, 140, 100, 0,
+                               test_present_count,
+                               &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.pack_current == 3u);
+        CHECK(yt2_combat_key(&fix.combat, 'M', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.map_use_item == 30u);
+        /* Item 30's row bit 0x10 closes the pack first (loc_08A7A),
+           then the use dispatch runs outside it. */
+        CHECK(fix.combat.pack_open == 0u);
+        fix.combat.map_use_item = 0u;
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.pack_open == 0x7800u);
+        /* Item hold peeks the receipt; empty cell re-polls. */
+        fix.room.f505e &= (uint16_t)~0x100u;
+        before = frames;
+        CHECK(yt2_combat_hold(&fix.combat, 10, 10, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(frames > before);
+        CHECK((fix.room.f505e & 0x100u) != 0u);
+        fix.room.f505e &= (uint16_t)~0x100u;
+        before = frames;
+        CHECK(yt2_combat_hold(&fix.combat, 35, 17, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(frames == before);
+        CHECK((fix.room.f505e & 0x100u) == 0u);
+        /* Effect cell 16 peeks the worn effect item the same way. */
+        party->roster[0].effects[0] = 412u;
+        before = frames;
+        CHECK(yt2_combat_hold(&fix.combat, 35, 70, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(frames > before);
+        CHECK((fix.room.f505e & 0x100u) != 0u);
+        /* Stacked-weight bonus (sub_09157): a container def with
+           count 2 peeks def.weight + store-record-2 word0. */
+        {
+            unsigned int bag = 0u;
+            unsigned int bag_weight = 0u;
+            char expect[24];
+            yt2_surface want;
+            char plain[24];
+
+            for (unsigned int i = 1u; i < 600u && bag == 0u; i++) {
+                const uint8_t *def = yt2_item_def(fix.combat.items, i);
+
+                if (def != NULL &&
+                    ((def[12] | ((unsigned int)def[13] << 8)) & 0x2000u) != 0u) {
+                    bag = i;
+                    bag_weight = def[10] | ((unsigned int)def[11] << 8);
+                }
+            }
+            CHECK(bag != 0u);
+            party->roster[0].current.skills.repair = 100u;
+            party->roster[0].pack[0].id = (uint16_t)bag;
+            party->roster[0].pack[0].count = 2u;
+            {
+                uint8_t *rec = fix.save.bytes + YT2_SAVE_STORE_OFFSET +
+                               2u * YT2_SAVE_STORE_SIZE;
+
+                rec[0] = 37u;
+                rec[1] = 0u;
+            }
+            fix.room.f505e &= (uint16_t)~0x100u;
+            before = frames;
+            CHECK(yt2_combat_hold(&fix.combat, 10, 10, test_present_count,
+                                  &frames) == YT2_STATUS_OK);
+            CHECK(frames > before);
+            yt2_item_format_decimal(expect, sizeof(expect),
+                                    bag_weight + 37u, 1u);
+            CHECK(yt2_surface_init(&want, 320u, 200u) == YT2_STATUS_OK);
+            memset(want.pixels, 0, (size_t)want.height * want.stride);
+            yt2_text_draw(&want, 240, 126, expect, 0x0Fu);
+            {
+                unsigned int diff = 0u;
+
+                for (unsigned int r = 0u; r < 6u; r++) {
+                    for (unsigned int c = 0u; c < 60u; c++) {
+                        uint8_t got = fix.combat.surface->pixels
+                            [(126u + r) * fix.combat.surface->stride +
+                             240u + c];
+                        uint8_t exp = want.pixels
+                            [(126u + r) * want.stride + 240u + c];
+
+                        if ((got == 0x0Fu) != (exp == 0x0Fu)) {
+                            diff++;
+                        }
+                    }
+                }
+                CHECK(diff == 0u);
+            }
+            yt2_surface_free(&want);
+            /* Count 0 rides plain weight (no bonus). The first
+               peek's glyphs linger (fn_11D04 never clears); wipe
+               the receipt rows so the control compares clean. */
+            for (unsigned int r = 0u; r < 40u; r++) {
+                memset(fix.combat.surface->pixels +
+                           (size_t)(120u + r) * fix.combat.surface->stride + 240u,
+                       0, 72u);
+            }
+            party->roster[0].pack[0].count = 0u;
+            yt2_item_format_decimal(plain, sizeof(plain), bag_weight, 1u);
+            fix.room.f505e &= (uint16_t)~0x100u;
+            CHECK(yt2_combat_hold(&fix.combat, 10, 10, test_present_count,
+                                  &frames) == YT2_STATUS_OK);
+            CHECK(yt2_surface_init(&want, 320u, 200u) == YT2_STATUS_OK);
+            memset(want.pixels, 0, (size_t)want.height * want.stride);
+            yt2_text_draw(&want, 240, 126, plain, 0x0Fu);
+            {
+                unsigned int diff = 0u;
+
+                for (unsigned int r = 0u; r < 6u; r++) {
+                    for (unsigned int c = 0u; c < 60u; c++) {
+                        uint8_t got = fix.combat.surface->pixels
+                            [(126u + r) * fix.combat.surface->stride +
+                             240u + c];
+                        uint8_t exp = want.pixels
+                            [(126u + r) * want.stride + 240u + c];
+
+                        if ((got == 0x0Fu) != (exp == 0x0Fu)) {
+                            diff++;
+                        }
+                    }
+                }
+                CHECK(diff == 0u);
+            }
+            yt2_surface_free(&want);
+        }
         test_formal_free(&fix);
     }
     /* Pack item flow: pane pickup to the cursor, portrait drop to
@@ -3789,6 +3963,92 @@ int test_combat(void)
                                test_present_count, &frames) ==
               YT2_STATUS_OK);
         CHECK(!fix.combat.lore_open);
+        test_formal_free(&fix);
+    }
+
+    /* Thrown potion (fn_1AFF2 &1, item 25 GOLD): target wait, then
+       the sub_0DCDB gate roll stages fixed 60 damage on the formal
+       target; the unit is consumed before staging. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        uint16_t hp0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->pool[0].id = 25u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 25u;
+        fix.combat.quick_access[0].count = 1u;
+        for (;;) {
+            uint16_t seed = fix.room.rng_seed;
+            uint16_t probe = seed;
+
+            if (yt2_create_rand(&probe, fix.room.time_word, 100u) <=
+                0x55u) {
+                break;
+            }
+            fix.room.rng_seed = (uint16_t)(seed + 1u);
+        }
+        hp0 = fix.room.near_objects[1].hp;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.password_target_open);
+        CHECK(fix.combat.password_target_kind == 2);
+        CHECK(yt2_combat_click(&fix.combat, 100, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.password_target_open);
+        CHECK(fix.room.near_objects[1].hp == (uint16_t)(hp0 - 60u));
+        CHECK(party->pool[0].id == 0u);
+        test_formal_free(&fix);
+    }
+
+    /* Potion oil-on-miss (loc_0D97B): item 576 glancing off a
+       terrain band splashes the clicked monster (SFX 8 + ten
+       strikes, no damage); the flask is consumed. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_room_object *obj;
+        unsigned int sfx8 = 0u;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        CHECK(yt2_room_relocate(&fix.room) == YT2_STATUS_OK);
+        memset(fix.room.objects, 0, sizeof(fix.room.objects));
+        obj = &fix.room.objects[0];
+        obj->id = 10u;
+        obj->hp = 2000u;
+        obj->hp_max = 2000u;
+        obj->defense = 9u;
+        fix.room.view[20].flags |= YT2_ROOM_CELL_OBJECT;
+        fix.room.view[20].misc = 10u;
+        fix.room.view[0x2Eu].terrain = 14u; /* band code 1 (glance) */
+        fix.room.party->pool[0].id = 0x240u;
+        fix.room.party->pool[0].count = 1u;
+        fix.combat.password_target_open = 1;
+        fix.combat.password_target_kind = 2u;
+        fix.combat.password_target_item = 0x240u;
+        CHECK(yt2_combat_click(&fix.combat, 172, 80, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.room.party->pool[0].id == 0u);
+        CHECK(obj->hp == 2000u);
+        for (unsigned int i = 0u; i < yt2_combat_sfx_count(&fix.combat); i++) {
+            if (yt2_combat_sfx_at(&fix.combat, i) == 8u) {
+                sfx8++;
+            }
+        }
+        CHECK(sfx8 >= 1u);
+        CHECK(frames >= 10u);
         test_formal_free(&fix);
     }
 

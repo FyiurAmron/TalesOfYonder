@@ -311,7 +311,8 @@ typedef struct yt2_combat {
     unsigned int dialogue_picker_pack_member;
     int password_target_open; /* fn_199A8 target wait (keyring/password) */
     unsigned int password_target_item;
-    int password_target_kind; /* 0 keyring (fn_19CD2), 1 password (fn_19A3D) */
+    int password_target_kind; /* 0 keyring (fn_19CD2), 1 password (fn_19A3D),
+                                 2 potion attack (fn_1AFF2 &1 arm) */
     int spell_choice_open;    /* dialog 32 USE ITEM?/LEARN SPELL? */
     unsigned int spell_choice_item_id;
     unsigned int spell_choice_spell_id;
