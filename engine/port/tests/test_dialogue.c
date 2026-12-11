@@ -1296,6 +1296,8 @@ int test_dialogue(void)
         CHECK(yt2_dialogue_stair_card(0u, &lines, &card_lines));
         CHECK(card_lines == 16u);
         CHECK(strstr(lines[0], "D E S I G N E R S") != NULL);
+        CHECK(yt2_dialogue_stair_card(3u, &lines, &card_lines));
+        CHECK(card_lines == 17u);
         CHECK(!yt2_dialogue_stair_card(7u, &lines, &card_lines));
     }
 

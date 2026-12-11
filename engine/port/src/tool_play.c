@@ -1364,7 +1364,7 @@ static int session_present(play_state *state, yt2_folder_out *out,
     }
     memcpy(state->frame.pixels, state->surface.pixels,
            (size_t)PLAY_WIDTH * PLAY_HEIGHT);
-    if (shown &&
+    if (shown && !(state->have_combat && state->combat.stairs_show) &&
         yt2_cursor_draw(&state->frame, &state->pictures, cursor,
                         state->cursor_x, state->cursor_y) != YT2_STATUS_OK) {
         return YT2_STATUS_ERROR;
@@ -1381,6 +1381,9 @@ static int session_present(play_state *state, yt2_folder_out *out,
                                state->rotation_phase) != YT2_STATUS_OK) {
             return YT2_STATUS_ERROR;
         }
+    }
+    if (state->have_combat && state->combat.palette_override_on) {
+        state->palette = state->combat.palette_override;
     }
     {
         int result = yt2_present_frame(presenter, out, &state->frame,

@@ -2570,11 +2570,9 @@ int yt2_dialogue_stair_card(unsigned int index, const char *const **lines,
     if (lines == NULL || count == NULL || index > 6u) {
         return 0;
     }
-    while (dialogue_stair_cards[index][n] != NULL) {
+    while (n < sizeof(dialogue_stair_cards[index]) / sizeof(dialogue_stair_cards[index][0]) &&
+           dialogue_stair_cards[index][n] != NULL) {
         n++;
-        if (n >= 16u) {
-            break;
-        }
     }
     if (n == 0u) {
         return 0;

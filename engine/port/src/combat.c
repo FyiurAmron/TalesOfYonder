@@ -271,6 +271,7 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->transfer_len = 0u;
     combat->stairs_show = 0;
     combat->stairs_card = 0u;
+    combat->stairs_card_lit = 0u;
     combat->exit_pending = 0;
     combat->cast_open = 0;
     combat->cast_target_open = 0;
@@ -3430,6 +3431,11 @@ static int combat_repaint_impl(yt2_combat *combat,
         if (group != NULL && pic != NULL) {
             yt2_surface_blit(combat->surface, 1, 1, pic, group->width,
                              group->height);
+        }
+        /* sub_0162A clears the text strip before drawing each card. */
+        for (unsigned int y = 84u; y < 194u && y < combat->surface->height; y++) {
+            memset(combat->surface->pixels + (size_t)y * combat->surface->stride,
+                   0, combat->surface->width);
         }
         if (yt2_dialogue_stair_card(combat->stairs_card, &lines, &count)) {
             for (unsigned int i = 0u; i < count; i++) {
@@ -13658,22 +13664,480 @@ static int combat_transport_info_close(yt2_combat *combat,
     return yt2_combat_repaint(combat, present, context);
 }
 
+/* fn_0171C stairs-completion show (runs only with quest
+   flags 105, 106 and 107 all set; see the trigger in
+   combat_stairs_attempt): scripted pic/text sequence before
+   the fn_01488 cards. Music 20 fails to load in B1 too, so
+   the show is silent until credits. */
+static void combat_stairs_blit(yt2_combat *combat, unsigned int groupno,
+                               unsigned int picid, int x, int y,
+                               int transparent)
+{
+    const yt2_picture_group *group =
+        yt2_pictures_group(combat->pictures, groupno);
+    const uint8_t *pic =
+        yt2_picture_data(combat->pictures, groupno, picid);
+
+    if (group == NULL || pic == NULL) {
+        return;
+    }
+    if (transparent) {
+        yt2_surface_blit_transparent(combat->surface, x, y, pic,
+                                     group->width, group->height, 0xFFu);
+    } else {
+        yt2_surface_blit(combat->surface, x, y, pic, group->width,
+                         group->height);
+    }
+}
+
+static void combat_stairs_text(yt2_combat *combat,
+                               const char *const *lines,
+                               unsigned int count, int x, int y,
+                               uint8_t body, uint8_t shadow)
+{
+    for (unsigned int i = 0u; i < count; i++) {
+        yt2_text_draw(combat->surface, x, y, lines[i], shadow);
+        yt2_text_draw(combat->surface, x - 1, y - 1, lines[i], body);
+        y += 6;
+    }
+}
+
+/* fn_PaletteFade DAC writes for the stairs show: copies one
+   entry range into the presenter palette override and presents. */
+static void stairs_dac_write(yt2_combat *combat,
+                             yt2_room_present_fn present, void *context,
+                             unsigned int first, unsigned int count,
+                             const uint8_t *src)
+{
+    memcpy(combat->palette_override.rgb + (size_t)first * 3u,
+           src + (size_t)first * 3u, (size_t)count * 3u);
+    if (present != NULL) {
+        present(context);
+    }
+}
+
+/* Mode 0/3: decrement the shadow range toward black per pass. */
+static void stairs_fade_down(yt2_combat *combat,
+                             yt2_room_present_fn present, void *context,
+                             uint8_t *shadow, unsigned int first,
+                             unsigned int count, unsigned int passes,
+                             int show_first)
+{
+    if (show_first) {
+        stairs_dac_write(combat, present, context, first, count, shadow);
+    }
+    for (unsigned int pass = 0u; pass < passes; pass++) {
+        int changed = 0;
+
+        for (unsigned int i = first * 3u; i < (first + count) * 3u; i++) {
+            if (shadow[i] > 0u) {
+                shadow[i]--;
+                changed = 1;
+            }
+        }
+        if (!changed) {
+            break; /* B1 exits without a DAC write */
+        }
+        stairs_dac_write(combat, present, context, first, count, shadow);
+    }
+}
+
+/* Mode 1: fade in to the target table from (target-0x3F), one
+   step per pass; wrapped (negative-delta) bytes stay at DAC 0,
+   a B1 quirk kept verbatim. */
+static void stairs_fade_mode1(yt2_combat *combat,
+                              yt2_room_present_fn present, void *context,
+                              const uint8_t *target, uint8_t *grey,
+                              uint8_t *out, unsigned int first,
+                              unsigned int count, unsigned int passes)
+{
+    memset(out, 0, 768u);
+    for (unsigned int i = first * 3u; i < (first + count) * 3u; i++) {
+        grey[i] = (uint8_t)(target[i] - 0x3Fu);
+    }
+    for (unsigned int pass = 0u; pass < passes; pass++) {
+        for (unsigned int i = first * 3u; i < (first + count) * 3u; i++) {
+            if ((grey[i] & 0x80u) != 0u || grey[i] != target[i]) {
+                grey[i]++;
+                if ((grey[i] & 0x80u) == 0u) {
+                    out[i] = grey[i];
+                }
+            }
+        }
+        stairs_dac_write(combat, present, context, first, count, out);
+    }
+}
+
+/* Mode 5: step the grey work buffer toward the target table. */
+static void stairs_fade_mode5(yt2_combat *combat,
+                              yt2_room_present_fn present, void *context,
+                              const uint8_t *target, uint8_t *grey,
+                              unsigned int first, unsigned int count,
+                              unsigned int passes)
+{
+    for (unsigned int pass = 0u; pass < passes; pass++) {
+        for (unsigned int i = first * 3u; i < (first + count) * 3u; i++) {
+            if (grey[i] != target[i]) {
+                grey[i]--;
+            }
+        }
+        stairs_dac_write(combat, present, context, first, count, grey);
+    }
+}
+
+/* Stairs-show delay (fn_DelayTicks under the INT 1Ch tick
+   handler): tick the room per tick so rotation (5 ticks) and
+   sky (91 ticks) animations fire during the wait, gated by
+   room->gates exactly as in explore, then refresh the DAC
+   override (both segments) and the target's sky segment
+   (the only segment sub_10208/fn_0FE77 write into 4424h).
+   The 4124h shadow is never refreshed (the ISR never writes
+   it). No presents per tick: the next scheduled present
+   carries the refreshed segments. */
+static void stairs_delay(yt2_combat *combat, unsigned int ticks,
+                         uint8_t *target4424)
+{
+    yt2_room *room = combat->room;
+
+    for (unsigned int t = 0u; t < ticks; t++) {
+        yt2_room_tick(room);
+    }
+    combat_delay(combat, ticks);
+    if (yt2_room_apply_anim_segments(room, &combat->palette_override) ==
+        YT2_STATUS_OK && target4424 != NULL) {
+        yt2_palette tmp;
+
+        memcpy(tmp.rgb, target4424, sizeof(tmp.rgb));
+        if (yt2_room_apply_anim_segments(room, &tmp) == YT2_STATUS_OK) {
+            memcpy(target4424 + 0xE0u * 3u, tmp.rgb + 0xE0u * 3u, 96u);
+        }
+    }
+}
+
+static void combat_stairs_show(yt2_combat *combat,
+                               yt2_room_present_fn present, void *context)
+{
+    static const char *const text1[2] = {
+        "UPON SEARCHING THE QUARTZ CHAMBER, YOU FIND A",
+        "TATTERED PIECE OF PARCHMENT LYING INSIDE."
+    };
+    static const char *const text2[12] = {
+        "PALTIVAR-", "", "AFTER READING THIS MAGICAL",
+        "PARCHMENT, YOU WILL BE ", "TELEPORTED TO YENDOR, WHERE",
+        "WE CAN PLAN YOUR VENGEANCE", "AGAINST ZAMORA AND THE SOCIETY.",
+        "", "YOUR FAITHFUL FOLLOWERS", "            -SIMECH",
+        "            -CYRIL", "            -IRUDON"
+    };
+    static const char *const text3[10] = {
+        "AFTER DROPPING THE PARCHMENT", "TO THE FLOOR OF THE QUARTZ",
+        "CHAMBER, YOU ARE IMMEDIATELY", "TELEPORTED TO YENDOR.  JUDGING",
+        "BY YOUR SURROUNDINGS, YOU REALIZE",
+        "     THAT YOU HAVE ARRIVED JUST",
+        "        OUTSIDE OF THE ATHANEUM.",
+        "        YOU GATHER YOUR WITS, AND",
+        "        QUICKLY HEAD INSIDE TO", "        SPEAK WITH ZAMORA."
+    };
+    static const char *const text4[6] = {
+        "ONCE INSIDE, YOU EXPLAIN TO ZAMORA HOW YOU ATTEMPTED",
+        "TO STOP THE EVIL MAGIC USERS FROM SUMMONING PALTIVAR.",
+        "BUT IT WAS ALREADY TOO LATE.  AT SOME POINT IN THE",
+        "FUTURE, A VOLCANO WILL ERUPT, AND FILL THE QUARTZ",
+        "FORTRESS, THUS ACTIVATING THE CHAMBER.  WHEN THIS",
+        "HAPPENS, PALTIVAR WILL BE FREE."
+    };
+    static const char *const text5[3] = {
+        "\"THE NEWS YOU BRING IS QUITE DISTURBING. AND",
+        "ALTHOUGH THE APPEARANCE OF PALTIVAR IS IMMINENT,",
+        "THERE IS A MORE URGENT MATTER AT HAND...IN THAINE.\""
+    };
+    yt2_room *room = combat->room;
+    uint8_t shadow[768];
+    uint8_t target4424[768];
+    uint8_t grey[768];
+    uint8_t outbuf[768];
+
+    /* DAC shadow (4124h) = current room palette at full level;
+       the override routes every show present through it. */
+    {
+        unsigned int saved_fade = room->fade_level;
+
+        room->fade_level = 63u;
+        if (yt2_room_palette(room, &combat->palette_override) !=
+            YT2_STATUS_OK) {
+            room->fade_level = saved_fade;
+            return;
+        }
+        room->fade_level = saved_fade;
+    }
+    memcpy(shadow, combat->palette_override.rgb, sizeof(shadow));
+    /* 4424h target = raw palette record 0 as FileRead left it;
+       the rotation/sky derivation lives only in the 4124h
+       shadow (fn_0171C reads the target register directly). */
+    {
+        const yt2_palette *rec0 =
+            yt2_world_palette(combat->world, 0u);
+
+        if (rec0 != NULL) {
+            memcpy(target4424, rec0->rgb, sizeof(target4424));
+        } else {
+            memcpy(target4424, shadow, sizeof(target4424));
+        }
+    }
+    combat->palette_override_on = 1;
+    room->f5062 |= 0x0800u;
+    room->gates |= YT2_ROOM_GATE_A;
+    stairs_delay(combat, 10u, target4424);
+    combat_stairs_blit(combat, 0u, 7u, 1, 1, 0);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_delay(combat, 40u, target4424);
+    combat_stairs_text(combat, text1, 2u, 24, 13, 0x89u, 0x83u);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_delay(combat, 100u, target4424);
+    /* sub_01A72 wipe: pic 7 redrawn each step, then pic 8 in
+       mode 4 (fn_19E12 loc_19F0A): transparent (0FFh skipped),
+       source rows 1.., cols 1..318, 1+3i rows to dest rows
+       198-3i..198 (bottom row fixed), 65 steps. */
+    {
+        const yt2_picture_group *group8 =
+            yt2_pictures_group(combat->pictures, 0u);
+        const uint8_t *pic8 =
+            yt2_picture_data(combat->pictures, 0u, 8u);
+
+        for (unsigned int i = 0u; i < 65u; i++) {
+            combat_stairs_blit(combat, 0u, 7u, 1, 1, 0);
+            if (group8 != NULL && pic8 != NULL) {
+                unsigned int rows = 1u + 3u * i;
+                int top = 198 - (int)i * 3;
+
+                for (unsigned int r = 0u; r < rows; r++) {
+                    const uint8_t *src = pic8 +
+                        (size_t)(1u + r) * group8->width + 1u;
+                    uint8_t *dst = combat->surface->pixels +
+                        (size_t)(top + (int)r) *
+                            combat->surface->stride + 1u;
+
+                    for (unsigned int c = 0u; c < 318u; c++) {
+                        if (src[c] != 0xFFu) {
+                            dst[c] = src[c];
+                        }
+                    }
+                }
+            }
+            if (present != NULL) {
+                present(context);
+            }
+            stairs_delay(combat, 3u, target4424);
+        }
+    }
+    /* PaletteFade mode 0: entries 0-112 down 20 passes (dim). */
+    stairs_fade_down(combat, present, context, shadow, 0u, 113u, 20u, 1);
+    combat_stairs_text(combat, text2, 12u, 62, 46, 0x89u, 0x83u);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_delay(combat, 300u, target4424);
+    combat_sfx(combat, 10u);
+    room->gates &= (uint16_t)~YT2_ROOM_GATE_ROTATION;
+    /* sub_01BCA grey flash: DAC all entries to 0x3F (255). */
+    memset(grey, 0x3Fu, sizeof(grey));
+    stairs_dac_write(combat, present, context, 0u, 255u, grey);
+    room->party->scene = 0x1E0u;
+    yt2_room_sky_select(room);
+    /* fn_0FE77 installs the static sky window into the target
+       segment without a DAC write (zero-tick refresh). */
+    stairs_delay(combat, 0u, target4424);
+    combat_stairs_blit(combat, 0u, 9u, 1, 1, 0);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_delay(combat, 20u, target4424);
+    /* PaletteFade mode 5: grey work buffer down to target. */
+    stairs_fade_mode5(combat, present, context, target4424, grey,
+                      0u, 255u, 63u);
+    stairs_delay(combat, 40u, target4424);
+    combat_stairs_text(combat, text3, 10u, 112, 8, 0x89u, 0x83u);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_delay(combat, 350u, target4424);
+    room->f5062 &= (uint16_t)~0x0800u;
+    stairs_fade_down(combat, present, context, shadow, 0u, 256u, 63u, 1);
+    combat_stairs_blit(combat, 0u, 0x0Au, 1, 1, 0);
+    combat_stairs_blit(combat, 6u, 0x21u, 124, 42, 1);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_fade_mode1(combat, present, context, target4424, grey, outbuf,
+                      0u, 256u, 63u);
+    room->gates |= YT2_ROOM_GATE_ROTATION;
+    stairs_delay(combat, 40u, target4424);
+    room->f5062 |= 0x0800u;
+    /* text4 is drawn straight to the VGA segment: visible for
+       the 350-tick delay, then erased by the WorkSeg flush
+       (2182) before text5. Snapshot the text rows so the flush
+       can restore the pic10+pic21 base exactly. */
+    {
+        uint8_t saved[38u * 320u];
+        unsigned int stride = combat->surface->stride;
+
+        for (unsigned int r = 0u; r < 38u; r++) {
+            memcpy(saved + (size_t)r * stride,
+                   combat->surface->pixels +
+                       (size_t)(7u + r) * stride,
+                   stride);
+        }
+        combat_stairs_text(combat, text4, 6u, 6, 8, 0x89u, 0x83u);
+        if (present != NULL) {
+            present(context);
+        }
+        stairs_delay(combat, 350u, target4424);
+        for (unsigned int r = 0u; r < 38u; r++) {
+            memcpy(combat->surface->pixels +
+                       (size_t)(7u + r) * stride,
+                   saved + (size_t)r * stride, stride);
+        }
+        if (present != NULL) {
+            present(context);
+        }
+    }
+    combat_stairs_text(combat, text5, 3u, 8, 181, 0x79u, 0x73u);
+    stairs_delay(combat, 20u, target4424); /* sub_01BBA sound-idle wait (approx) */
+    /* sub_01AEE: 14 frames of pics 0x22+ at (124,42). */
+    for (unsigned int i = 0u; i < 14u; i++) {
+        combat_stairs_blit(combat, 6u, 0x22u + i, 124, 42, 1);
+        if (present != NULL) {
+            present(context);
+        }
+        stairs_delay(combat, 2u, target4424);
+    }
+    /* sub_01B28: sound waits around SFX 71/72. */
+    stairs_delay(combat, 10u, target4424);
+    combat_sfx(combat, 71u);
+    stairs_delay(combat, 10u, target4424);
+    combat_sfx(combat, 72u);
+    stairs_delay(combat, 100u, target4424);
+    stairs_fade_down(combat, present, context, shadow, 0u, 256u, 63u, 1);
+    memset(combat->surface->pixels, 0,
+           (size_t)combat->surface->height * combat->surface->stride);
+    combat_stairs_blit(combat, 1u, 0x64u, 57, 49, 0);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_delay(combat, 30u, target4424);
+    stairs_fade_mode1(combat, present, context, target4424, grey, outbuf,
+                      0u, 256u, 63u);
+    room->gates |= YT2_ROOM_GATE_ROTATION;
+    stairs_delay(combat, 50u, target4424);
+    stairs_fade_down(combat, present, context, shadow, 0u, 256u, 63u, 1);
+    /* Palette record 4 into the 4424h target buffer (fn_1821A). */
+    {
+        const yt2_palette *rec4 =
+            yt2_world_palette(combat->world, 4u);
+
+        if (rec4 != NULL) {
+            memcpy(target4424, rec4->rgb, sizeof(target4424));
+        }
+    }
+    stairs_fade_down(combat, present, context, shadow, 0u, 256u, 63u, 1);
+    combat_stairs_blit(combat, 0u, 0x0Bu, 1, 1, 0);
+    if (present != NULL) {
+        present(context);
+    }
+    stairs_delay(combat, 10u, target4424);
+    /* Chunk fades to record 4: entries 0-63, 64-111, 111-254. */
+    stairs_fade_mode1(combat, present, context, target4424, grey, outbuf,
+                      0u, 64u, 63u);
+    stairs_delay(combat, 30u, target4424);
+    stairs_fade_mode1(combat, present, context, target4424, grey, outbuf,
+                      64u, 48u, 63u);
+    stairs_delay(combat, 30u, target4424);
+    stairs_fade_mode1(combat, present, context, target4424, grey, outbuf,
+                      111u, 144u, 63u);
+    stairs_delay(combat, 100u, target4424);
+    stairs_fade_down(combat, present, context, shadow, 0u, 256u, 63u, 1);
+    combat->palette_override_on = 0;
+}
+
 static int combat_stairs_attempt(yt2_combat *combat, unsigned int found,
-                                 int *paint)
+                                 int *paint,
+                                 yt2_room_present_fn present, void *context)
 {
     yt2_party *party = combat->room->party;
 
-    if (yt2_party_quest_test(party, 105u) ||
-        yt2_party_quest_test(party, 106u) ||
-        yt2_party_quest_test(party, 107u)) {
+    combat->chest_v5560 = found == 2u ? 0x6ED6u : 0x6EEEu;
+    /* loc_00585/loc_00593: the show runs only when quest flags
+       105, 106 AND 107 are all set; any clear turns the party
+       away with the NOT YET READY lines. */
+    if (!(yt2_party_quest_test(party, 105u) &&
+          yt2_party_quest_test(party, 106u) &&
+          yt2_party_quest_test(party, 107u))) {
         chest_set_side_panel(combat, "YOU ARE NOT", CHEST_SIDE_PANEL_COLOR,
                              "YET READY!", CHEST_SIDE_PANEL_COLOR, NULL, 0u);
         *paint = 1;
         return YT2_STATUS_OK;
     }
-    combat->chest_v5560 = found == 2u ? 0x6ED6u : 0x6EEEu;
     chest_bump_view(combat, 0);
+    /* loc_00593 head: MusicStop + SFX 5, then the fn_0171C show
+       before the fn_01488 cards (cursor hidden via stairs_show). */
+    combat_sfx(combat, 5u);
+    party->sound_state &= (uint16_t)~0x02u;
     combat->stairs_show = 1;
+    combat_stairs_show(combat, present, context);
+    /* fn_01488 head: pic 5 over black, palette record 3 into
+       the target, then entries 64-127 fade in 63 interleaved
+       single passes (16 @64, 48 @80) off a target-63 work
+       buffer. The wait-key gates around the fade are dropped
+       (no frames either way); the override then stays at the
+       faded record-3 palette for every card. */
+    {
+        const yt2_palette *rec3 =
+            yt2_world_palette(combat->world, 3u);
+        uint8_t grey[768];
+        uint8_t out[768];
+
+        memset(combat->palette_override.rgb, 0,
+               sizeof(combat->palette_override.rgb));
+        combat->palette_override_on = 1;
+        combat_stairs_blit(combat, 0u, 5u, 1, 1, 0);
+        if (present != NULL) {
+            present(context);
+        }
+        if (rec3 != NULL) {
+            static const unsigned int chunk_first[2] = {64u, 80u};
+            static const unsigned int chunk_count[2] = {16u, 48u};
+
+            memset(out, 0, sizeof(out));
+            for (unsigned int i = 0u; i < 768u; i++) {
+                grey[i] = (uint8_t)(rec3->rgb[i] - 0x3Fu);
+            }
+            for (unsigned int iter = 0u; iter < 63u; iter++) {
+                for (unsigned int c = 0u; c < 2u; c++) {
+                    unsigned int first = chunk_first[c];
+                    unsigned int count = chunk_count[c];
+
+                    for (unsigned int i = first * 3u;
+                         i < (first + count) * 3u; i++) {
+                        if ((grey[i] & 0x80u) != 0u ||
+                            grey[i] != rec3->rgb[i]) {
+                            grey[i]++;
+                            if ((grey[i] & 0x80u) == 0u) {
+                                out[i] = grey[i];
+                            }
+                        }
+                    }
+                    stairs_dac_write(combat, present, context,
+                                     first, count, out);
+                }
+            }
+        }
+    }
+    /* fn_01488 credits music 1 under the cards. */
+    party->sound_state |= 0x03u;
+    party->music_id = 1u;
     combat->stairs_card = 0u;
     *paint = 1;
     return YT2_STATUS_OK;
@@ -13682,7 +14146,8 @@ static int combat_stairs_attempt(yt2_combat *combat, unsigned int found,
 /* SPACE search without the present (shared by the key and the
    viewport right-click, which share loc_003F3). Sets *paint when
    the screen changed. */
-static int chest_search_action(yt2_combat *combat, int *paint)
+static int chest_search_action(yt2_combat *combat, int *paint,
+                               yt2_room_present_fn present, void *context)
 {
     uint16_t w1 = 0u;
     uint16_t w2 = 0u;
@@ -13712,7 +14177,8 @@ static int chest_search_action(yt2_combat *combat, int *paint)
         }
         if ((w1 & 0x0400u) != 0u && w2 == 1u && combat->room->party != NULL) {
             /* loc_0054B: stairs to the credits interlude. */
-            return combat_stairs_attempt(combat, found, paint);
+            return combat_stairs_attempt(combat, found, paint, present,
+                                         context);
         }
         return YT2_STATUS_OK;
     }
@@ -13766,14 +14232,62 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
         return YT2_STATUS_OK;
     }
     if (combat->stairs_show) {
-        /* Credits interlude (fn_01488): any key advances a card;
-           ESC or the last card exits to DOS (tool_play drains). */
+        /* Credits interlude (fn_01488): the first key fades the
+           card text colours (entries 224-239) up to record 3
+           (mode 4, sub_0170F); the next key fades them down
+           (mode 3, sub_01702) and advances. ESC exits to DOS
+           (tool_play drains exit_pending). */
         const char *const *lines = NULL;
         unsigned int count = 0u;
+        const yt2_palette *rec3 =
+            yt2_world_palette(combat->world, 3u);
 
+        if (ascii == 0x1Bu) {
+            combat->stairs_show = 0;
+            combat->exit_pending = 1;
+            combat_dialogue_save_party(combat);
+            return yt2_combat_repaint(combat, present, context);
+        }
+        if (!combat->stairs_card_lit) {
+            if (rec3 != NULL) {
+                for (unsigned int pass = 0u; pass < 63u; pass++) {
+                    int changed = 0;
+
+                    for (unsigned int i = 224u * 3u; i < 240u * 3u; i++) {
+                        if (combat->palette_override.rgb[i] <
+                            rec3->rgb[i]) {
+                            combat->palette_override.rgb[i]++;
+                            changed = 1;
+                        }
+                    }
+                    if (!changed) {
+                        break;
+                    }
+                    stairs_dac_write(combat, present, context, 224u, 16u,
+                                     combat->palette_override.rgb);
+                }
+            }
+            combat->stairs_card_lit = 1u;
+            return yt2_combat_repaint(combat, present, context);
+        }
+        for (unsigned int pass = 0u; pass < 63u; pass++) {
+            int changed = 0;
+
+            for (unsigned int i = 224u * 3u; i < 240u * 3u; i++) {
+                if (combat->palette_override.rgb[i] > 0u) {
+                    combat->palette_override.rgb[i]--;
+                    changed = 1;
+                }
+            }
+            if (!changed) {
+                break;
+            }
+            stairs_dac_write(combat, present, context, 224u, 16u,
+                             combat->palette_override.rgb);
+        }
         combat->stairs_card++;
-        if (ascii == 0x1Bu ||
-            !yt2_dialogue_stair_card(combat->stairs_card, &lines, &count)) {
+        combat->stairs_card_lit = 0u;
+        if (!yt2_dialogue_stair_card(combat->stairs_card, &lines, &count)) {
             combat->stairs_show = 0;
             combat->exit_pending = 1;
             combat_dialogue_save_party(combat);
@@ -14062,7 +14576,7 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
         } else if (!combat->chest_prompt) {
             int paint = 0;
 
-            status = chest_search_action(combat, &paint);
+            status = chest_search_action(combat, &paint, present, context);
             if (status == YT2_STATUS_OK && paint) {
                 status = yt2_combat_repaint(combat, present, context);
             }
@@ -14459,7 +14973,8 @@ static int chest_explore_click(yt2_combat *combat, int x, int y, int right,
         if (hit != 1u) {
             return YT2_STATUS_ERROR;
         }
-        if (chest_search_action(combat, &paint) != YT2_STATUS_OK ||
+        if (chest_search_action(combat, &paint, present, context) !=
+                YT2_STATUS_OK ||
             !paint) {
             return YT2_STATUS_ERROR;
         }

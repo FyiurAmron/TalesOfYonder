@@ -4189,20 +4189,15 @@ int yt2_room_tick_dirty(const yt2_room *room)
     return room->tick_dirty;
 }
 
-int yt2_room_palette(const yt2_room *room, yt2_palette *palette)
+int yt2_room_apply_anim_segments(const yt2_room *room,
+                                 yt2_palette *palette)
 {
-    const yt2_palette *base;
     const uint8_t *sky;
     unsigned int i;
 
     if (room == NULL || palette == NULL) {
         return YT2_STATUS_ERROR;
     }
-    base = yt2_world_palette(room->world, 0u);
-    if (base == NULL) {
-        return YT2_STATUS_ERROR;
-    }
-    *palette = *base;
     {
         uint8_t anim[YT2_WORLD_ANIM_SIZE];
         const uint8_t *rec = room_world_record(
@@ -4225,6 +4220,25 @@ int yt2_room_palette(const yt2_room *room, yt2_palette *palette)
     }
     for (i = 0u; i < 96u; i++) {
         palette->rgb[0xE0u * 3u + i] = sky[i];
+    }
+    return YT2_STATUS_OK;
+}
+
+int yt2_room_palette(const yt2_room *room, yt2_palette *palette)
+{
+    const yt2_palette *base;
+    unsigned int i;
+
+    if (room == NULL || palette == NULL) {
+        return YT2_STATUS_ERROR;
+    }
+    base = yt2_world_palette(room->world, 0u);
+    if (base == NULL) {
+        return YT2_STATUS_ERROR;
+    }
+    *palette = *base;
+    if (yt2_room_apply_anim_segments(room, palette) != YT2_STATUS_OK) {
+        return YT2_STATUS_ERROR;
     }
     /* DAC fade (fn_PaletteFade): decrement every 6-bit component
        by (63-level) steps, clamped at black, re-expanded. */

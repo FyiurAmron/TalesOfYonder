@@ -488,5 +488,12 @@ void yt2_room_monster_turn(yt2_room *room);
  * and the E0h..FFh sky window.
  */
 int yt2_room_palette(const yt2_room *room, yt2_palette *palette);
+/* Rotation (D0h-DFh) + sky window (E0h-FFh) segments of the
+   tick-handler animation (sub_100F3/sub_10208), without the
+   fade_level scaling yt2_room_palette applies. The stairs
+   show refreshes its DAC override and target sky segment
+   from this during delays, mirroring the INT 1Ch handler. */
+int yt2_room_apply_anim_segments(const yt2_room *room,
+                                 yt2_palette *palette);
 
 #endif /* YT2_ROOM_H */

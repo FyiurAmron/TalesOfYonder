@@ -279,6 +279,7 @@ typedef struct yt2_combat {
     yt2_palette palette_override; /* stairs-show DAC override */
     int palette_override_on;
     unsigned int stairs_card;
+    unsigned int stairs_card_lit;
     int exit_pending; /* stairs interlude done: quit to DOS */
     /* Cast menu (fn_0DE48): the spell list for cast_caster. */
     int cast_open;

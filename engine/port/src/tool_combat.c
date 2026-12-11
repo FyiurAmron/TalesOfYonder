@@ -594,6 +594,9 @@ static int tool_dump(yt2_combat *combat, const char *dir, unsigned int frames,
         yt2_palette palette;
 
         if (yt2_room_palette(combat->room, &palette) == YT2_STATUS_OK) {
+            if (combat->palette_override_on) {
+                palette = combat->palette_override;
+            }
             snprintf(path, sizeof(path), "%s/palette.bin", dir);
             if (tool_write(path, palette.rgb,
                            sizeof(palette.rgb)) != YT2_STATUS_OK) {
