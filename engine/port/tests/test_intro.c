@@ -312,6 +312,14 @@ typedef struct esc_probe {
     int esc;
 } esc_probe;
 
+/* TAB (0x09) on every poll: the title menu hands back at once. */
+static void poll_tab(yt2_intro_input *input, void *user)
+{
+    (void)user;
+    input->have_key = 1;
+    input->key = 0x09u;
+}
+
 static void poll_skip(yt2_intro_input *input, void *user)
 {
     esc_probe *probe = user;
@@ -560,6 +568,40 @@ int test_intro(void)
         CHECK(credit_music == 1u);
         CHECK(probe.seen.frames > 0u);
         yt2_intro_free(&credit_intro);
+    }
+
+    /* Title TAB opens the clue book (fn_04B70 result 9). */
+    {
+        yt2_intro tab_intro;
+        yt2_titlemenu tab_menu;
+        esc_probe tab_probe;
+
+        memset(&tab_probe, 0, sizeof(tab_probe));
+        CHECK(yt2_intro_init(&tab_intro, &pictures, &world, skip_emit,
+                             poll_tab, &tab_probe) == YT2_STATUS_OK);
+        CHECK(yt2_titlemenu_init(&tab_menu, &tab_intro, 0u) ==
+              YT2_STATUS_OK);
+        CHECK(yt2_titlemenu_run(&tab_menu) ==
+              YT2_INTRO_TRANSITION_CLUEBOOK);
+        yt2_intro_free(&tab_intro);
+    }
+
+    /* fn_0617A pushes/pops v_50F6: gate_star restores countdown A. */
+    {
+        yt2_intro gate_intro;
+        esc_probe quiet;
+
+        memset(&quiet, 0, sizeof(quiet));
+        CHECK(yt2_intro_init(&gate_intro, &pictures, &world, skip_emit,
+                             poll_skip, &quiet) == YT2_STATUS_OK);
+        gate_intro.countdown_a_on = 0;
+        yt2_intro_gate_star(&gate_intro, 1u);
+        CHECK(gate_intro.countdown_a_on == 0);
+        gate_intro.countdown_a_on = 1;
+        gate_intro.esc_hit = 0;
+        yt2_intro_gate_star(&gate_intro, 1u);
+        CHECK(gate_intro.countdown_a_on == 1);
+        yt2_intro_free(&gate_intro);
     }
 
     yt2_intro_free(&intro);

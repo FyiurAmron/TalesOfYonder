@@ -57,8 +57,8 @@ following `DIR/OUTPUT.BIN`. The C server presents mode 13h and the VBE intro
 modes, using the run-length rows, scroll messages and OPL/speaker audio messages
 above. See `engine/c/README.md`.
 
-The B2 real C port ships the same way as a boundary demo (five composed scenes,
-cursor, rotation events; Linux only, since B2 has no Windows build yet):
+The B2 real C port ships the same way (the full `yt2p-play` game session;
+Linux only, since B2 has no Windows build yet):
 
     sh engine/port/tools/build.sh
     sh tools/publish-linux.sh --server port

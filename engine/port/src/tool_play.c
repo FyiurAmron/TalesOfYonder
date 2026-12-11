@@ -181,6 +181,16 @@ typedef struct play_state {
     int titlemenu_requested; /* N: unwind to the title menu loop */
     int map_open; /* M/W: modal overhead map (fn_0CE82/fn_123E9) */
     int map_parchment; /* W: fn_123E9 parchment instead of fn_1217B */
+    int help_open; /* F8 clue-book browser (fn_00952) over the session */
+    int help_from_menu; /* opened over the D-menu: restore on close */
+    int help_restore_frame; /* opened over create/roster: frame restore */
+    int have_help_click;
+    unsigned int help_click_tick;
+    int help_click_x;
+    int help_click_y;
+    unsigned int help_click_scene;
+    yt2_ingamemenu help_saved_menu;
+    uint8_t help_saved_frame[PLAY_WIDTH * PLAY_HEIGHT];
     unsigned int map_id; /* M=30, W=31 (B1 fixed) */
     yt2_save save;
     int have_save;
@@ -210,6 +220,7 @@ typedef struct play_state {
 #define PLAY_SCAN_F4 0x3Eu
 #define PLAY_SCAN_F5 0x3Fu
 #define PLAY_SCAN_F6 0x40u
+#define PLAY_SCAN_F8 0x42u
 #define PLAY_SCAN_PGUP 0x49u
 #define PLAY_SCAN_PGDN 0x51u
 #define PLAY_SCAN_UP 0x48u
@@ -418,6 +429,11 @@ static int render_scene(play_state *state)
                            state->rotation_phase) != YT2_STATUS_OK) {
         return YT2_STATUS_ERROR;
     }
+    if (state->help_open) {
+        /* Session presents overlay the HAND cursor (fn_04FD9);
+           the demo loop bakes it into the surface instead. */
+        return YT2_STATUS_OK;
+    }
     return yt2_cursor_draw(&state->surface, &state->pictures, YT2_CURSOR_HAND,
                            state->cursor_x, state->cursor_y);
 }
@@ -570,13 +586,14 @@ static void play_key(play_state *state, const yt2_input_event *event,
 /* MORE paging steps (verified on the original: down one window, clamped). */
 #define PLAY_MORE_STEP YT2_LIST_VISIBLE_ROWS
 
-/* MORE arrow cells: 'a' at line[0], 'b' at line[9] of the MORE row. */
-#define PLAY_MORE_UP_X0 YT2_LIST_MORE_X
-#define PLAY_MORE_UP_X1 (YT2_LIST_MORE_X + 6)
-#define PLAY_MORE_DOWN_X0 (YT2_LIST_MORE_X + 9 * 6)
-#define PLAY_MORE_DOWN_X1 (YT2_LIST_MORE_X + 10 * 6)
-#define PLAY_MORE_Y0 YT2_LIST_MORE_Y
-#define PLAY_MORE_Y1 (YT2_LIST_MORE_Y + 6)
+/* MORE hit rects (asm table 6966h, inclusive): up x39..147,
+   down x171..280, y167..173. */
+#define PLAY_MORE_UP_X0 39
+#define PLAY_MORE_UP_X1 147
+#define PLAY_MORE_DOWN_X0 171
+#define PLAY_MORE_DOWN_X1 280
+#define PLAY_MORE_Y0 167
+#define PLAY_MORE_Y1 173
 
 /* Double-click window in ticks (the original's 6-tick poll delay). */
 #define PLAY_DOUBLE_CLICK_TICKS 6u
@@ -632,14 +649,14 @@ static int play_more_at(play_state *state, int x, int y)
     unsigned int start;
 
     if (state->scene == 11u) {
-        if (y < PLAY_MORE_Y0 || y >= PLAY_MORE_Y1) {
+        if (y < PLAY_MORE_Y0 || y > PLAY_MORE_Y1) {
             return 0;
         }
-        if (x >= PLAY_MORE_UP_X0 && x < PLAY_MORE_UP_X1 &&
+        if (x >= PLAY_MORE_UP_X0 && x <= PLAY_MORE_UP_X1 &&
             state->walk_selected > 0u) {
             return -1;
         }
-        if (x >= PLAY_MORE_DOWN_X0 && x < PLAY_MORE_DOWN_X1 &&
+        if (x >= PLAY_MORE_DOWN_X0 && x <= PLAY_MORE_DOWN_X1 &&
             state->walk_selected + 1u < YT2_WALKTHROUGH_PAGES) {
             return 1;
         }
@@ -653,14 +670,14 @@ static int play_more_at(play_state *state, int x, int y)
     if (count <= YT2_LIST_VISIBLE_ROWS) {
         return 0;
     }
-    if (y < PLAY_MORE_Y0 || y >= PLAY_MORE_Y1) {
+    if (y < PLAY_MORE_Y0 || y > PLAY_MORE_Y1) {
         return 0;
     }
     start = play_sel(state) / YT2_LIST_VISIBLE_ROWS * YT2_LIST_VISIBLE_ROWS;
-    if (x >= PLAY_MORE_UP_X0 && x < PLAY_MORE_UP_X1 && start > 0u) {
+    if (x >= PLAY_MORE_UP_X0 && x <= PLAY_MORE_UP_X1 && start > 0u) {
         return -1;
     }
-    if (x >= PLAY_MORE_DOWN_X0 && x < PLAY_MORE_DOWN_X1 &&
+    if (x >= PLAY_MORE_DOWN_X0 && x <= PLAY_MORE_DOWN_X1 &&
         start + YT2_LIST_VISIBLE_ROWS < count) {
         return 1;
     }
@@ -859,11 +876,7 @@ static void play_press_at(play_state *state, int x, int y, int *dirty,
     }
     if ((state->scene == 8u || state->scene == 10u || state->scene == 12u ||
          state->scene == 13u || state->scene == 14u) &&
-        x >= YT2_CLASSES_DETAIL_FOOTER_X &&
-        x < YT2_CLASSES_DETAIL_FOOTER_X +
-                (int)(6u * YT2_TEXT_GLYPH_WIDTH) &&
-        y >= YT2_CLASSES_DETAIL_FOOTER_Y &&
-        y < YT2_CLASSES_DETAIL_FOOTER_Y + (int)YT2_TEXT_GLYPH_HEIGHT) {
+        x >= 7 && x <= 55 && y >= 180 && y <= 195) {
         if (state->scene == 8u) {
             state->scene = 7u;
         } else if (state->scene == 10u) {
@@ -1029,6 +1042,8 @@ static const char *play_intro_transition_name(yt2_intro_transition transition)
         return "embark";
     case YT2_INTRO_TRANSITION_RULES:
         return "rules";
+    case YT2_INTRO_TRANSITION_CLUEBOOK:
+        return "cluebook";
     case YT2_INTRO_TRANSITION_NONE:
     default:
         return "none";
@@ -1272,8 +1287,19 @@ static int session_present(play_state *state, yt2_folder_out *out,
         cursor = yt2_create_cursor(&state->create);
         shown = yt2_create_cursor_shown(&state->create);
     }
-    if (state->session_mode == 3 && state->have_combat &&
-        state->combat.chest_carried != 0u) {
+    if (state->help_open) {
+        cursor = YT2_CURSOR_HAND;
+    } else if (state->session_mode == 3 && state->have_combat &&
+               state->combat.password_target_open) {
+        /* fn_199A8 target wait: cursor pic 0x0F. */
+        cursor = 0x0Fu;
+    } else if (state->session_mode == 3 && state->have_combat &&
+               (state->combat.drop_confirm_open ||
+                state->combat.cast_cursor_confirm)) {
+        /* fn_0A444 dialog-4: cursor image cleared while asking. */
+        cursor = 0u;
+    } else if (state->session_mode == 3 &&
+        state->have_combat && state->combat.chest_carried != 0u) {
         /* Carried item icon (fn_SetMouseCursor shows it in any
            mode-3 UI: pack, chest, sheet, explore). Iconless
            items (potions) draw pic 0, invisible like B1. */
@@ -1289,7 +1315,7 @@ static int session_present(play_state *state, yt2_folder_out *out,
                         state->cursor_x, state->cursor_y) != YT2_STATUS_OK) {
         return YT2_STATUS_ERROR;
     }
-    if (state->session_mode == 3 && !state->map_open) {
+    if (state->session_mode == 3 && !state->map_open && !state->help_open) {
         /* Explore owns rotation phase and the E0-FF sky window. */
         if (yt2_room_palette(&state->room, &state->palette) !=
             YT2_STATUS_OK) {
@@ -1588,12 +1614,302 @@ static void play_map_close(play_state *state)
     printf("play: map done\n");
 }
 
+/* F8 clue-book browser (fn_00952): the viewer suite nested over the
+   live session. fn_04B70's result codes map onto the scene jumps the
+   viewer key handler already implements (F1 maps, F2 monsters, F3
+   spells, F4 classes, F5 items, F6 walkthrough; ESC result 8 exits;
+   TAB repaints the main screen via fn_04A1F). */
+static void play_help_close(play_state *state, int *dirty)
+{
+    state->help_open = 0;
+    state->scene = 0u;
+    if (state->help_from_menu) {
+        /* fn_04E04/fn_04C9A state save/restore, D-menu edition: the
+           menu resumes exactly as left (fn_PollInput nesting). */
+        state->help_from_menu = 0;
+        state->ingamemenu = state->help_saved_menu;
+        memcpy(state->surface.pixels, state->help_saved_frame,
+               (size_t)PLAY_WIDTH * PLAY_HEIGHT);
+        *dirty = 1;
+        return;
+    }
+    if (state->help_restore_frame) {
+        /* Create/roster entry: help never mutated their state;
+           the saved frame resumes pixel-exact. */
+        state->help_restore_frame = 0;
+        memcpy(state->surface.pixels, state->help_saved_frame,
+               (size_t)PLAY_WIDTH * PLAY_HEIGHT);
+        *dirty = 1;
+        return;
+    }
+    if (state->map_open) {
+        /* F8 over the M/W modal: fn_04C9A restores its pixels. */
+        if (play_map_render(state) == YT2_STATUS_OK) {
+            explore_present(state);
+        }
+        return;
+    }
+    if (state->have_combat) {
+        yt2_combat_repaint_keep_portraits(&state->combat, explore_present,
+                                          state);
+    }
+}
+
+static void play_help_open(play_state *state, int *dirty)
+{
+    if (state->session_mode == 4) {
+        state->help_from_menu = 1;
+        state->help_saved_menu = state->ingamemenu;
+        memcpy(state->help_saved_frame, state->surface.pixels,
+               (size_t)PLAY_WIDTH * PLAY_HEIGHT);
+    } else if (state->session_mode == 1 || state->session_mode == 2) {
+        /* fn_PollInput intercepts F8 in create/roster too; the
+           frame snapshot restores them on close. */
+        state->help_restore_frame = 1;
+        memcpy(state->help_saved_frame, state->surface.pixels,
+               (size_t)PLAY_WIDTH * PLAY_HEIGHT);
+    } else if (state->session_mode == 3) {
+        /* fn_04C9A pixel save/restore over explore too: input is
+           frozen under the browser, so the saved frame resumes
+           exact on close.  (The repaint-keep-portraits gather
+           snapshots its portrait band from the live surface,
+           which holds clue-book pixels by close time.) */
+        state->help_restore_frame = 1;
+        memcpy(state->help_saved_frame, state->surface.pixels,
+               (size_t)PLAY_WIDTH * PLAY_HEIGHT);
+    }
+    state->help_open = 1;
+    state->have_help_click = 0;
+    state->scene = 0u;
+    render_scene(state);
+    *dirty = 1;
+}
+
+/* Fresh F-key/icon entry zeroes the target list's selection
+   (fn_00952 dispatch zeroes v_0B84; monster/spell detail returns
+   keep it, class/item returns re-zero it -- see play_help_key). */
+static void play_reset_scene_selection(play_state *state, unsigned int scene)
+{
+    if (scene == 1u) {
+        state->selected = 0u;
+    } else if (scene == 5u) {
+        state->monster_selected = 0u;
+    } else if (scene == 6u) {
+        state->spell_selected = 0u;
+    } else if (scene == 7u) {
+        state->class_selected = 0u;
+    } else if (scene == 9u) {
+        state->item_selected = 0u;
+    } else if (scene == 11u) {
+        state->walk_selected = 0u;
+    }
+}
+
+static void play_help_key(play_state *state, const yt2_input_event *event,
+                          int *dirty)
+{
+    yt2_input_event ev = *event;
+    int running = 1;
+
+    /* fn_04B70: TAB returns -1 to the main screen (never from the
+       map view fn_02F86, which does not poll fn_04B70). */
+    if (event->ascii == 9u) {
+        if (state->scene != 2u) {
+            state->scene = 0u;
+            *dirty = 1;
+        }
+    } else if (event->scancode == PLAY_SCAN_ESC) {
+        /* fn_04B70 ESC (result 8) exits the whole browser, except
+           the map view whose ESC returns to the map list. */
+        if (state->scene == 2u) {
+            play_key(state, event, dirty, &running);
+        } else {
+            play_help_close(state, dirty);
+            return;
+        }
+    } else if (event->scancode == PLAY_SCAN_LEFT &&
+               (state->scene == 8u || state->scene == 10u ||
+                state->scene == 12u || state->scene == 13u ||
+                state->scene == 14u)) {
+        /* bit40 scenes: Left is result 1, back one level.  The
+           class and item viewers re-enter fresh (selection 0,
+           B1-verified); the monster and spell viewers keep it. */
+        if (state->scene == 8u) {
+            state->scene = 7u;
+            state->class_selected = 0u;
+        } else if (state->scene == 10u) {
+            state->scene = 9u;
+            state->item_selected = 0u;
+        } else if (state->scene == 12u) {
+            state->scene = 5u;
+        } else if (state->scene == 13u) {
+            state->scene = state->spell_detail_f4 ? 8u : 6u;
+        } else {
+            state->scene = 10u;
+        }
+        *dirty = 1;
+    } else if (event->ascii >= '1' && event->ascii <= '6') {
+        return; /* viewer-mode digit shortcuts stay out of live help */
+    } else if (event->ascii == 'q' || event->ascii == 'Q') {
+        return;
+    } else if (event->ascii == 0u && event->scancode == PLAY_SCAN_F8) {
+        return; /* fn_00952 bit 8: already in the menu */
+    } else if (event->ascii == 0u &&
+               event->scancode >= PLAY_SCAN_F1 &&
+               event->scancode <= PLAY_SCAN_F6) {
+        unsigned int target = 0u;
+
+        if (state->scene == 2u) {
+            return; /* the map view ignores F-keys */
+        }
+        if ((event->scancode == PLAY_SCAN_F4 && state->scene == 8u) ||
+            (event->scancode == PLAY_SCAN_F5 &&
+             (state->scene == 10u || state->scene == 14u))) {
+            return; /* already in this section (loc_04C11 bit) */
+        }
+        if (event->scancode == PLAY_SCAN_F1) {
+            target = 1u;
+        } else if (event->scancode == PLAY_SCAN_F2) {
+            target = 5u;
+        } else if (event->scancode == PLAY_SCAN_F3) {
+            target = 6u;
+        } else if (event->scancode == PLAY_SCAN_F4) {
+            target = 7u;
+        } else if (event->scancode == PLAY_SCAN_F5) {
+            target = 9u;
+        } else {
+            target = 11u;
+        }
+        play_reset_scene_selection(state, target);
+        play_key(state, event, dirty, &running);
+    } else if (event->ascii == ' ') {
+        ev.scancode = PLAY_SCAN_ENTER; /* Space activates (fn_02892) */
+        play_key(state, &ev, dirty, &running);
+    } else if ((event->scancode == PLAY_SCAN_PGUP ||
+                event->scancode == PLAY_SCAN_PGDN) &&
+               (state->scene == 1u || state->scene == 5u ||
+                state->scene == 6u || state->scene == 7u ||
+                state->scene == 8u || state->scene == 9u ||
+                state->scene == 10u)) {
+        /* Keyboard paging (sub_02AE6): gated on the MORE flags. */
+        unsigned int count = play_count(state);
+        unsigned int sel = play_sel(state);
+        unsigned int start = sel / PLAY_MORE_STEP * PLAY_MORE_STEP;
+
+        if (count > PLAY_MORE_STEP) {
+            if (event->scancode == PLAY_SCAN_PGDN &&
+                start + PLAY_MORE_STEP < count) {
+                unsigned int end = start + 2u * PLAY_MORE_STEP;
+
+                if (end > count) {
+                    end = count;
+                }
+                sel += PLAY_MORE_STEP;
+                if (sel >= end) {
+                    sel = end - 1u;
+                }
+                play_set_sel(state, sel);
+                *dirty = 1;
+            } else if (event->scancode == PLAY_SCAN_PGUP &&
+                       sel >= PLAY_MORE_STEP) {
+                play_set_sel(state, sel - PLAY_MORE_STEP);
+                *dirty = 1;
+            }
+        }
+    } else {
+        play_key(state, event, dirty, &running);
+    }
+    if (*dirty) {
+        render_scene(state);
+    }
+}
+
+static void play_help_click(play_state *state, int x, int y, int right,
+                            int *dirty)
+{
+    int running = 1;
+
+    if (right) {
+        return;
+    }
+    /* The EXIT icon closes the browser (result 8), never quits. */
+    if ((state->scene == 0u || state->scene == 1u || state->scene == 5u ||
+         state->scene == 6u || state->scene == 7u || state->scene == 8u ||
+         state->scene == 9u || state->scene == 10u ||
+         state->scene == 11u || state->scene == 12u ||
+         state->scene == 13u || state->scene == 14u) &&
+        y >= YT2_LIST_ICON_Y &&
+        y < YT2_LIST_ICON_Y + (int)YT2_LIST_ICON_SIZE &&
+        x >= YT2_LIST_ICON_X) {
+        int slot = (x - YT2_LIST_ICON_X) / YT2_LIST_ICON_STEP;
+
+        if (slot == (int)YT2_LIST_ICON_COUNT - 1 &&
+            (x - YT2_LIST_ICON_X) % YT2_LIST_ICON_STEP <
+                (int)YT2_LIST_ICON_SIZE) {
+            play_help_close(state, dirty);
+            return;
+        }
+        /* Fresh icon entry resets the target selection. */
+        if (slot >= 0 && slot <= 5 &&
+            (x - YT2_LIST_ICON_X) % YT2_LIST_ICON_STEP <
+                (int)YT2_LIST_ICON_SIZE) {
+            static const unsigned int icon_scenes[6] = {1u, 5u, 6u,
+                                                        7u, 9u, 11u};
+
+            play_reset_scene_selection(state, icon_scenes[slot]);
+        }
+    }
+    /* Double-click opens the row (the demo press model). */
+    if (state->have_help_click &&
+        state->help_click_scene == state->scene &&
+        state->tick - state->help_click_tick < PLAY_DOUBLE_CLICK_TICKS) {
+        state->have_help_click = 0;
+        play_open_at(state, x, y, dirty);
+        if (*dirty) {
+            render_scene(state);
+        }
+        return;
+    }
+    state->have_help_click = 1;
+    state->help_click_tick = state->tick;
+    state->help_click_x = x;
+    state->help_click_y = y;
+    state->help_click_scene = state->scene;
+    {
+        unsigned int before = state->scene;
+
+        play_press_at(state, x, y, dirty, &running);
+        /* Footer returns follow the Left rule: the class and item
+           viewers re-enter fresh (selection 0, B1-verified). */
+        if (state->help_open && before == 8u && state->scene == 7u) {
+            state->class_selected = 0u;
+        } else if (state->help_open && before == 10u &&
+                   state->scene == 9u) {
+            state->item_selected = 0u;
+        }
+    }
+    if (*dirty) {
+        render_scene(state);
+    }
+}
+
 static void session_key(play_state *state, const yt2_input_event *event,
                         int *dirty)
 {
     unsigned int ascii;
 
     if (event->down != 1) {
+        return;
+    }
+    if (state->help_open) {
+        play_help_key(state, event, dirty);
+        return;
+    }
+    if (event->ascii == 0u && event->scancode == PLAY_SCAN_F8) {
+        /* fn_PollInput intercepts F8 (0x42) anywhere in the live
+           session, D-menu included; fn_00952 sets bit 8 against
+           re-entry. Mode 4 snapshots the menu (fn_04E04/FN_04C9A). */
+        play_help_open(state, dirty);
         return;
     }
     if (state->session_mode == 4) {
@@ -1994,6 +2310,10 @@ static void session_key(play_state *state, const yt2_input_event *event,
 static void session_click(play_state *state, int x, int y, int right,
                           int *dirty)
 {
+    if (state->help_open) {
+        play_help_click(state, x, y, right, dirty);
+        return;
+    }
     if (state->session_mode == 3) {
         /* Modal/prompt clicks (loot, pack, portraits, opener pick).
            Explore clicks (arrows, portraits, viewport) land in
@@ -2413,7 +2733,7 @@ static int run_session(play_state *state, yt2_folder_out *out,
             state->tick - state->hold_tick >= state->hold_ticks) {
             state->hold_fired = 1;
             if (state->have_combat && state->session_mode == 3 &&
-                !state->map_open &&
+                !state->map_open && !state->help_open &&
                 yt2_combat_hold(&state->combat, state->hold_x,
                                 state->hold_y, explore_present,
                                 state) == YT2_STATUS_OK) {
@@ -2425,7 +2745,7 @@ static int run_session(play_state *state, yt2_folder_out *out,
             state->tick - state->rhold_tick >= state->hold_ticks) {
             state->rhold_fired = 1;
             if (state->have_combat && state->session_mode == 3 &&
-                !state->map_open &&
+                !state->map_open && !state->help_open &&
                 yt2_combat_rhold(&state->combat, state->rhold_x,
                                  state->rhold_y, explore_present,
                                  state) == YT2_STATUS_OK) {
@@ -2592,7 +2912,7 @@ static int run_session(play_state *state, yt2_folder_out *out,
                 return YT2_STATUS_ERROR;
             }
             modal_frozen =
-                state->map_open ||
+                state->help_open || state->map_open ||
                 (state->have_combat &&
                  (state->combat.chest_open ||
                   state->combat.chest_prompt ||
@@ -2641,12 +2961,23 @@ static int run_session(play_state *state, yt2_folder_out *out,
                sheet/pack borders animate, even over the chest. */
             {
                 int modal_hold =
-                    state->map_open ||
+                    state->map_open || state->help_open ||
                     (state->have_combat &&
                      (state->combat.chest_prompt ||
                       (state->combat.chest_open &&
                        state->combat.sheet_open == 0u &&
                        state->combat.pack_open == 0u)));
+
+                /* The monster detail portrait animates on ticks
+                   under live help (sub_04022 tick phases). */
+                if (state->help_open && state->scene == 12u) {
+                    state->detail_tick++;
+                    render_scene(state);
+                    if (session_present(state, out, presenter, 0) ==
+                        YT2_STATUS_OK) {
+                        (*presented)++;
+                    }
+                }
                 if (!yt2_room_tick_dirty(&state->room) || modal_hold) {
                     continue;
                 }
@@ -2735,6 +3066,113 @@ static int run_ingamemenu(play_state *state, yt2_folder_out *out,
                exit <= YT2_INGAMEMENU_EXIT_MENU ? names[exit] : "?");
     }
     return result;
+}
+
+/* Title TAB clue book (fn_01BE8 -> fn_04B70 result 9 -> fn_00952):
+   the help browser over the title session; ESC/EXIT returns to the
+   title menu. Reuses the live-help key semantics on the demo state. */
+static void play_title_cluebook(play_state *state, yt2_folder_in *in,
+                                yt2_folder_out *out,
+                                yt2_presenter *presenter,
+                                const play_options *options,
+                                unsigned int *presented, int *running)
+{
+    int dirty = 1;
+
+    state->help_open = 1;
+    state->help_from_menu = 0;
+    state->help_restore_frame = 0;
+    state->have_help_click = 0;
+    state->scene = 0u;
+    while (state->help_open && *running &&
+           (options->frames == 0u || *presented < options->frames)) {
+        const uint8_t *frame;
+        uint32_t length;
+        int poll;
+
+        yt2_sleep_ms(options->tick_ms);
+        state->tick++;
+        if (yt2_folder_in_take_wrapped(in)) {
+            state->hello_sent = 0;
+        }
+        poll = yt2_folder_in_poll(in, &frame, &length);
+        if (poll < 0) {
+            fprintf(stderr, "yt2p-play: input failure\n");
+            *running = 0;
+            break;
+        }
+        if (poll > 0) {
+            yt2_input_event event;
+
+            if (yt2_input_decode_frame(frame, length, &event) != 1) {
+                event.kind = YT2_INPUT_EVENT_NONE;
+            }
+            switch (event.kind) {
+            case YT2_INPUT_EVENT_KEY:
+                if (event.down == 1) {
+                    play_help_key(state, &event, &dirty);
+                }
+                break;
+            case YT2_INPUT_EVENT_MOUSE_MOVE:
+                state->cursor_x += event.dx;
+                state->cursor_y += event.dy;
+                clamp_cursor(state);
+                dirty = 1;
+                break;
+            case YT2_INPUT_EVENT_MOUSE_ABS:
+                state->cursor_x = (int)event.x;
+                state->cursor_y = (int)event.y;
+                clamp_cursor(state);
+                dirty = 1;
+                break;
+            case YT2_INPUT_EVENT_MOUSE_BUTTON:
+                if (event.button == 0u && event.down == 1u) {
+                    play_help_click(state, state->cursor_x,
+                                    state->cursor_y, 0, &dirty);
+                }
+                break;
+            case YT2_INPUT_EVENT_QUIT:
+                *running = 0;
+                state->help_open = 0;
+                break;
+            default:
+                break;
+            }
+        }
+        state->detail_tick++;
+        if (state->rotation_countdown > 0u) {
+            state->rotation_countdown--;
+        }
+        if (state->rotation_countdown == 0u) {
+            state->rotation_countdown = PLAY_ROTATION_TICKS;
+            state->rotation_phase =
+                (state->rotation_phase + 1u) % YT2_PALETTE_ANIM_PHASES;
+            dirty = 1;
+        }
+        if (dirty && state->help_open) {
+            if (yt2_folder_out_take_wrapped(out)) {
+                dirty = 1;
+            }
+            if (render_scene(state) != YT2_STATUS_OK) {
+                *running = 0;
+                break;
+            }
+            /* render_scene skips the HAND bake under live help;
+               the title loop presents it directly. */
+            yt2_cursor_draw(&state->surface, &state->pictures,
+                            YT2_CURSOR_HAND, state->cursor_x,
+                            state->cursor_y);
+            if (yt2_present_frame(presenter, out, &state->surface,
+                                  &state->palette, 0,
+                                  state->tick) != YT2_STATUS_OK) {
+                *running = 0;
+                break;
+            }
+            (*presented)++;
+            dirty = 0;
+        }
+    }
+    state->help_open = 0;
 }
 
 int main(int argc, char **argv)
@@ -2929,7 +3367,8 @@ int main(int argc, char **argv)
         }
         while (running && (transition == YT2_INTRO_TRANSITION_CREATE ||
                             transition == YT2_INTRO_TRANSITION_LOAD ||
-                            transition == YT2_INTRO_TRANSITION_EMBARK) &&
+                            transition == YT2_INTRO_TRANSITION_EMBARK ||
+                            transition == YT2_INTRO_TRANSITION_CLUEBOOK) &&
                (options.frames == 0u || presented < options.frames)) {
             if (transition == YT2_INTRO_TRANSITION_CREATE) {
                 uint16_t seed = play_seed(&state);
@@ -3148,6 +3587,10 @@ int main(int argc, char **argv)
                     state.session_mode = 0;
                     printf("play: explore done\n");
                 }
+            } else if (transition == YT2_INTRO_TRANSITION_CLUEBOOK) {
+                play_title_cluebook(&state, &in, &out, &presenter,
+                                    &options, &presented, &running);
+                printf("play: cluebook done\n");
             }
             if (!running ||
                 (options.frames != 0u && presented >= options.frames)) {

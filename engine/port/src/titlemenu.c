@@ -149,6 +149,10 @@ menu_top:
             if (key == 'I') {
                 goto instructions;
             }
+            if (key == 0x09u) {
+                /* TAB: fn_04B70 result 9 opens the clue book. */
+                return YT2_INTRO_TRANSITION_CLUEBOOK;
+            }
             if (key == 0x11u) {
                 yt2_intro_music_stop(intro);
                 return YT2_INTRO_TRANSITION_QUIT;

@@ -830,8 +830,9 @@ keyframe requests; INPUT type 3 is the absolute pointer when its payload has
 five bytes and quit otherwise, which is the length rule the seam, B1 and the
 client all implement (the frozen v0 table names only quit there).
 
-`yt2p-play` drives the boundary: five scenes (help, catalog, overhead map,
-title, menu), a hand cursor tracked from mouse input, and the palette rotation
+`yt2p-play` drives the full B2 game session over the boundary (title,
+clue-book, explore, combat and dialogue through the tool_play session
+dispatch), a hand cursor tracked from mouse input, and the palette rotation
 stepped on the engine tick (every 5 ticks, the original's countdown cadence), so
 rotation phases leave the engine as palette events instead of living in the
 client. Its input follows the original's shape: game keys (arrows, Enter, ESC,

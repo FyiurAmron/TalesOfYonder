@@ -282,7 +282,8 @@ typedef enum yt2_intro_transition {
     YT2_INTRO_TRANSITION_CREATE = 2,    /* C: fn_13EC4 (yt2_create) */
     YT2_INTRO_TRANSITION_LOAD = 3,      /* A: fn_1C354 (yt2_roster) */
     YT2_INTRO_TRANSITION_EMBARK = 4,    /* E with a party, unported */
-    YT2_INTRO_TRANSITION_RULES = 5      /* R: fn_01488 runs in titlemenu */
+    YT2_INTRO_TRANSITION_RULES = 5,     /* R: fn_01488 runs in titlemenu */
+    YT2_INTRO_TRANSITION_CLUEBOOK = 6   /* TAB: fn_00952 from the title */
 } yt2_intro_transition;
 
 void yt2_intro_story_setup(yt2_intro *intro);   /* sub_05D5B */
