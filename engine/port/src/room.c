@@ -3420,7 +3420,8 @@ static void room_pickup(yt2_room *room)
     }
 }
 
-/* fn_09F1C: step-cell actions (teleporters; the rest is later slices). */
+/* fn_09F1C: step-cell actions. Teleport and the toll flush run
+   here; damage arms queue a request for the combat drain. */
 static void room_cell_actions(yt2_room *room, yt2_surface *dst,
                               yt2_room_present_fn present, void *context)
 {
@@ -3429,10 +3430,14 @@ static void room_cell_actions(yt2_room *room, yt2_surface *dst,
     unsigned int a;
 
     room->keycode = 0u;
+    room->cell_pending = 0u;
+    room->idle_pending = 0u;
     if (here == NULL) {
         return;
     }
     for (a = 0u; room_actions[a][0] != 0xFFFFu; a++) {
+        unsigned int flags;
+
         if ((room_actions[a][1] & 0x8000u) != 0u) {
             if (here->terrain != room_actions[a][0]) {
                 continue;
@@ -3440,7 +3445,8 @@ static void room_cell_actions(yt2_room *room, yt2_surface *dst,
         } else if (here->object != room_actions[a][0]) {
             continue;
         }
-        if ((room_actions[a][1] & 0x4000u) != 0u) {
+        flags = room_actions[a][1];
+        if ((flags & 0x4000u) != 0u) {
             room->party->x = room_actions[a][2];
             room->party->y = room_actions[a][3];
             room->last_sfx = 0x0Au;
@@ -3455,9 +3461,39 @@ static void room_cell_actions(yt2_room *room, yt2_surface *dst,
             }
             return;
         }
-        /* Message/damage actions: the combat slice resolves them. */
+        if ((flags & 0x2000u) != 0u) {
+            /* fn_0FE63 toll restore at dx 9999, stale render. */
+            yt2_room_toll_flush(room);
+            yt2_room_render_stale(room, dst);
+            if (present != NULL) {
+                present(context);
+            }
+            return;
+        }
+        if ((flags & 0x1000u) != 0u) {
+            room->cell_kind = 1u;
+            room->cell_effect = 15u;
+        } else if ((flags & 0x0800u) != 0u) {
+            room->cell_kind = 1u;
+            room->cell_effect = 16u;
+        } else if ((flags & 0x0400u) != 0u) {
+            room->cell_kind = 1u;
+            room->cell_effect = 17u;
+        } else if ((flags & 0x0300u) != 0u) {
+            room->cell_kind = 2u;
+            room->cell_effect = (flags & 0x0200u) != 0u ? 43u : 1u;
+        } else {
+            room->cell_kind = 3u;
+            room->cell_effect = room_actions[a][2];
+        }
+        room->cell_w2 = room_actions[a][2];
+        room->cell_w3 = room_actions[a][3];
+        room->cell_pending = 1u;
+        room->idle_pending = 1u; /* damage arms fall to fn_0A14B */
         return;
     }
+    /* No step record matched: fn_09F1C still runs fn_0A14B. */
+    room->idle_pending = 1u;
 }
 
 /* One cell of movement plus the neighbour probe (sub_013FF tail). */
@@ -3753,41 +3789,164 @@ int yt2_room_key(yt2_room *room, yt2_surface *surface, unsigned int scancode,
     }
 }
 
-/* sub_1002E: ward timers (v_9483..) tick down one unit per clock
-   tick here (B1 subtracts the elapsed tick count); expiry clears
-   the slot bit in v_9469 and latches v_505E 0x400. */
-static void room_ward_tick(yt2_room *room)
+/* sub_1002E: ward timers tick down by the elapsed count (dx);
+   expiry clears the slot bit in v_9469 and latches v_505E 0x400. */
+static void room_ward_tick_dx(yt2_room *room, unsigned int dx)
 {
     static const uint16_t bits[6] = {0x0100u, 0x0080u, 0x0040u,
                                      0x0020u, 0x0010u, 0x0008u};
     yt2_party *party = room->party;
-    int any = 0;
 
     if ((party->transfer_flags & 0x8000u) == 0u) {
         return;
     }
     party->transfer_flags &= (uint16_t)~0x8000u;
     for (unsigned int i = 0u; i < 6u; i++) {
-        if (party->ward_timers[i] > 0u) {
-            party->ward_timers[i]--;
-            if (party->ward_timers[i] > 0u) {
-                party->transfer_flags |= 0x8000u;
-                any = 1;
-            } else {
-                room->f505e |= 0x0400u;
-            }
+        int32_t rem = (int32_t)party->ward_timers[i] - (int32_t)dx;
+
+        if (party->ward_timers[i] > 0u && rem > 0) {
+            party->ward_timers[i] = (uint16_t)rem;
+            party->transfer_flags |= 0x8000u;
+        } else if (party->ward_timers[i] > 0u) {
+            party->ward_timers[i] = 0u;
+            room->f505e |= 0x0400u;
         }
         if (party->ward_timers[i] == 0u) {
             party->transfer_flags &= (uint16_t)~bits[i];
         }
     }
-    (void)any;
+}
+
+/* sub_0FF48 toll sum (reserved words + equip counters + wards;
+   the reserved three are zero in every shipped save). */
+static unsigned int room_toll_sum(const yt2_room *room)
+{
+    unsigned int sum = 0u;
+
+    for (unsigned int i = 0u; i < 3u; i++) {
+        sum += room->party->toll_reserved[i];
+        sum += room->party->equip_counts[i];
+    }
+    for (unsigned int i = 0u; i < 6u; i++) {
+        sum += room->party->ward_timers[i];
+    }
+    return sum;
+}
+
+/* sub_0FFD5 per-slot toll expiry (lit toll ids only): expiry
+   increments the id (9->10, 15->16, 12->13) in B1. */
+static void room_toll_slot(yt2_room *room, yt2_item *slot, unsigned int dx)
+{
+    static const uint16_t bits[3] = {0x2000u, 0x0800u, 0x0400u};
+    yt2_party *party = room->party;
+    unsigned int t;
+    int32_t rem;
+
+    t = slot->id == 9u ? 0u : slot->id == 15u ? 1u : slot->id == 12u ? 2u
+                                                                      : 3u;
+    if (t == 3u) {
+        return;
+    }
+    rem = (int32_t)slot->count - (int32_t)dx;
+    if (rem > 0) {
+        slot->count = (uint16_t)rem;
+        return;
+    }
+    slot->count = 0u;
+    slot->id = (uint16_t)(slot->id + 1u);
+    if (dx == 1u) {
+        room->f5064 |= 0x40u; /* sub_0FFD5 dx==1 expiry leg */
+    }
+    if (party->equip_counts[t] > 0u) {
+        party->equip_counts[t]--;
+    }
+    if (party->equip_counts[t] == 0u) {
+        party->transfer_flags &= (uint16_t)~bits[t];
+        party->equip_counts[t] = 0u;
+        room->f505e |= 0x0400u;
+    }
+}
+
+/* sub_0FF48: pool slots, assigned packs, then the ward leg. */
+static void room_toll_tick(yt2_room *room, unsigned int dx)
+{
+    yt2_party *party = room->party;
+
+    for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+        room_toll_slot(room, &party->pool[i], dx);
+    }
+    for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
+        unsigned int slot = party->assigned[m];
+        yt2_character *member;
+
+        if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+            break;
+        }
+        member = &party->roster[slot - 1u];
+        for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
+            room_toll_slot(room, &member->pack[i], dx);
+        }
+    }
+    room_ward_tick_dx(room, dx);
+}
+
+/* fn_0FE63: transition/camp flush of every toll and ward. */
+void yt2_room_toll_flush(yt2_room *room)
+{
+    if (room == NULL || room->party == NULL ||
+        room_toll_sum(room) == 0u) {
+        return;
+    }
+    room_toll_tick(room, 9999u);
+}
+
+/* fn_0FE77: select the sky window from the live scene word. */
+void yt2_room_sky_select(yt2_room *room)
+{
+    unsigned int scene = room->party->scene;
+
+    room->gates &= (uint16_t)~YT2_ROOM_GATE_SKY;
+    room->sky = 0u;
+    room->sky_left = 0u;
+    if (scene < YT2_ROOM_SKY_ANIM_LO) {
+        room->sky_step = 0;
+        return;
+    }
+    if (scene <= YT2_ROOM_SKY_ANIM_HI) {
+        room->sky_step = 3;
+        room->sky_left = (uint16_t)(YT2_ROOM_SKY_STEPS -
+                                    (scene - YT2_ROOM_SKY_ANIM_LO));
+        room->sky = (uint16_t)((scene - YT2_ROOM_SKY_ANIM_LO) * 3u);
+    } else if (scene >= YT2_ROOM_SKY_BACK) {
+        room->sky_step = -3;
+        room->sky_left = (uint16_t)(YT2_ROOM_SKY_STEPS -
+                                    (scene - YT2_ROOM_SKY_BACK));
+        room->sky = (uint16_t)(YT2_ROOM_SKY_STATIC -
+                               (scene - YT2_ROOM_SKY_BACK) * 3u);
+    } else {
+        room->sky_step = 0;
+        room->sky = YT2_ROOM_SKY_STATIC;
+        return;
+    }
+    room->gates |= YT2_ROOM_GATE_SKY;
+    room->cd_sky = YT2_ROOM_CLOCK_RELOAD;
 }
 
 /* fn_10073: clock tick (scene +1, date rollover at the wrap). */
 static void room_clock_tick(yt2_room *room)
 {
-    room_ward_tick(room);
+    /* Toll cadence (fn_10073 tail): while any counter or ward is
+       outstanding, sub_0FF48 runs with dx 1 every fifth tick. */
+    if (room_toll_sum(room) != 0u) {
+        if (room->cd_toll == 0u) {
+            room->cd_toll = 5u;
+        } else if (--room->cd_toll == 0u) {
+            room_toll_tick(room, 1u);
+            room->cd_toll = 5u;
+        }
+    } else {
+        room->cd_toll = 0u;
+    }
     room->party->scene++;
     if (room->party->scene == YT2_ROOM_SKY_ANIM_LO ||
         room->party->scene == YT2_ROOM_SKY_BACK) {
@@ -3850,6 +4009,15 @@ int yt2_room_tick(yt2_room *room)
         return YT2_STATUS_ERROR;
     }
     room->tick++;
+    /* Countdown A (fn_0FF3B): expiry latches v_505E 400h and
+       reloads from the live game-speed word. */
+    if ((room->gates & YT2_ROOM_GATE_A) != 0u &&
+        room->speed_left > 0u) {
+        if (--room->speed_left == 0u) {
+            room->f505e |= 0x0400u;
+            room->speed_left = room->party->game_speed;
+        }
+    }
     if ((room->gates & YT2_ROOM_GATE_CLOCK) != 0u) {
         if (room->cd_clock > 0u) {
             room->cd_clock--;
@@ -3995,17 +4163,14 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
     room_stamp_window(room);
     yt2_room_probe_neighbours(room);
     yt2_room_sector_music(room);
-    /* fn_0FF27: enable the clock gates with full countdowns. */
-    room->gates = YT2_ROOM_GATE_CLOCK | YT2_ROOM_GATE_ROTATION;
-    room->sky = YT2_ROOM_EMBARK_SKY;
-    room->sky_step = 3;
-    room->sky_left = YT2_ROOM_EMBARK_SKY_LEFT;
-    if (room->sky_left != 0u) {
-        room->gates |= YT2_ROOM_GATE_SKY;
-    }
+    /* fn_0FF27 + fn_0FE77: gates with full countdowns, sky window
+       selected from the live scene word. */
+    room->gates = YT2_ROOM_GATE_CLOCK | YT2_ROOM_GATE_ROTATION |
+                  YT2_ROOM_GATE_A;
     room->cd_clock = YT2_ROOM_CLOCK_RELOAD;
-    room->cd_sky = YT2_ROOM_CLOCK_RELOAD;
     room->cd_rotation = YT2_ROOM_ROTATION_RELOAD;
+    room->cd_toll = 0u;
+    yt2_room_sky_select(room);
     room->speed_left = room->party->game_speed;
     room->shade_scene = room->party->scene;
     /* fn_0F2C0 (embark/continue) never calls fn_0ABEC: the skill

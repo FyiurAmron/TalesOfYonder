@@ -161,6 +161,7 @@ static int combat_cast_execute_record(yt2_combat *combat,
                                       yt2_room_present_fn present,
                                       void *context, int deduct);
 static void combat_lore_paint(yt2_combat *combat);
+static void combat_slots_clear(yt2_combat *combat);
 static void combat_item_name_side_panel(yt2_combat *combat, unsigned int id);
 static void combat_item_bonus_apply(yt2_combat *combat, unsigned int slot,
                                     unsigned int id, int plus, int statleg);
@@ -1402,6 +1403,17 @@ void yt2_combat_formal_entry(yt2_combat *combat,
     if (combat->chest_open || combat->chest_prompt) {
         return;
     }
+    /* fn_06382 entry: force the idle gate, preset the 40-counter
+       so the cadence legs fire now, then clear the vertical bit. */
+    room->f505e |= 0x1800u;
+    if (room->party != NULL) {
+        room->party->idle_counter = 0x28;
+    }
+    yt2_combat_idle_effects(combat, present, context);
+    room->f505e &= (uint16_t)~0x0800u;
+    if (combat->death_pending) {
+        return;
+    }
     combat_build_queue(combat);
     /* Leading monsters act first (B1's 0690D path); the caller
        repaints the waiting member's border. */
@@ -1958,6 +1970,20 @@ static uint16_t combat_member_at(const yt2_character *member,
     if (offset >= 0x72u && offset <= 0x7Au && (offset & 1u) == 0u) {
         return member->max_base[(offset - 0x72u) / 2u];
     }
+    if (offset >= 0x11Au && offset < 0x11Au + 8u * 4u &&
+        (offset & 1u) == 0u) {
+        const yt2_item *cell =
+            &member->pack[(offset - 0x11Au) / 4u];
+
+        return (offset - 0x11Au) % 4u == 0u ? cell->id : cell->count;
+    }
+    if (offset >= 0x13Au && offset < 0x13Au + 6u * 4u &&
+        (offset & 1u) == 0u) {
+        const yt2_item *cell =
+            &member->equipment[(offset - 0x13Au) / 4u];
+
+        return (offset - 0x13Au) % 4u == 0u ? cell->id : cell->count;
+    }
     stats = NULL;
     if (offset >= 0x3Cu && offset < 0x3Cu + 0x36u &&
         (offset & 1u) == 0u) {
@@ -2006,6 +2032,28 @@ static void combat_member_set(yt2_character *member, unsigned int offset,
     }
     if (offset >= 0x72u && offset <= 0x7Au && (offset & 1u) == 0u) {
         member->max_base[(offset - 0x72u) / 2u] = value;
+        return;
+    }
+    if (offset >= 0x11Au && offset < 0x11Au + 8u * 4u &&
+        (offset & 1u) == 0u) {
+        yt2_item *cell = &member->pack[(offset - 0x11Au) / 4u];
+
+        if ((offset - 0x11Au) % 4u == 0u) {
+            cell->id = value;
+        } else {
+            cell->count = value;
+        }
+        return;
+    }
+    if (offset >= 0x13Au && offset < 0x13Au + 6u * 4u &&
+        (offset & 1u) == 0u) {
+        yt2_item *cell = &member->equipment[(offset - 0x13Au) / 4u];
+
+        if ((offset - 0x13Au) % 4u == 0u) {
+            cell->id = value;
+        } else {
+            cell->count = value;
+        }
         return;
     }
     stats = NULL;
@@ -2450,6 +2498,128 @@ static void combat_apply_damage(yt2_combat *combat,
     combat_check_wipe(combat, present, context);
 }
 
+/* Member item word at a raw record offset (fn_0AD46 source):
+   pack cells at +0x11A, equipment at +0x13A, stride 4. */
+static unsigned int combat_member_item_word(const yt2_character *member,
+                                            unsigned int offset)
+{
+    if (offset >= 0x11Au && offset < 0x11Au + 8u * 4u &&
+        (offset - 0x11Au) % 4u == 0u) {
+        return member->pack[(offset - 0x11Au) / 4u].id;
+    }
+    if (offset >= 0x13Au && offset < 0x13Au + 6u * 4u &&
+        (offset - 0x13Au) % 4u == 0u) {
+        return member->equipment[(offset - 0x13Au) / 4u].id;
+    }
+    return 0u;
+}
+
+/*
+ * fn_09F1C damage arms (drained from the room step request):
+ * kind 1 stages effects 15/16/17 with the amount/aux purse pair
+ * on the first eligible member only; kind 2 stages equip
+ * effects 43/1 per fn_0AD46 (accept-gated member items); kind 3
+ * stages the default effect with amount on every eligible
+ * member. Loop breaks at the first empty assigned slot; dead
+ * members (status & 0x1C40) skip.
+ */
+void yt2_combat_cell_drain(yt2_combat *combat,
+                           yt2_room_present_fn present, void *context)
+{
+    yt2_room *room;
+    yt2_party *party;
+    unsigned int kind;
+    unsigned int effect;
+    unsigned int w2;
+    unsigned int w3;
+    unsigned int i;
+    int first = 1;
+
+    if (combat == NULL || combat->room == NULL ||
+        combat->room->party == NULL ||
+        combat->room->cell_pending == 0u) {
+        return;
+    }
+    room = combat->room;
+    party = room->party;
+    kind = room->cell_kind;
+    effect = room->cell_effect;
+    w2 = room->cell_w2;
+    w3 = room->cell_w3;
+    room->cell_pending = 0u;
+    room->cell_kind = 0u;
+    for (i = 0u; i < YT2_COMBAT_DAMAGE_SLOTS; i++) {
+        combat->damage_slots[i].effect = 0u;
+        combat->damage_slots[i].member = -1;
+        combat->damage_slots[i].status = 0u;
+        combat->damage_slots[i].amount = 0u;
+        combat->damage_slots[i].aux = 0u;
+        combat->damage_slots[i].staged = 0;
+    }
+    if (kind == 1u || kind == 3u) {
+        combat->save_power = 0x5Au; /* v_555C */
+    }
+    for (i = 0u; i < 4u; i++) {
+        unsigned int roster = party->assigned[i];
+        yt2_character *member;
+        yt2_combat_damage *slot;
+
+        if (roster == 0u) {
+            break;
+        }
+        if (roster > YT2_ROSTER_SLOTS) {
+            continue;
+        }
+        member = &party->roster[roster - 1u];
+        if ((member->status & 0x1C40u) != 0u) {
+            continue;
+        }
+        slot = &combat->damage_slots[i];
+        slot->member = (int)i;
+        slot->staged = 1;
+        slot->effect = effect;
+        if (kind == 1u) {
+            if (first) {
+                slot->amount = (uint16_t)w2;
+                slot->aux = (uint16_t)w3;
+                first = 0;
+            }
+        } else if (kind == 3u) {
+            slot->amount = (uint16_t)w3;
+        } else if (kind == 2u) {
+            unsigned int item_id = combat_member_item_word(member, w2);
+            const uint8_t *def = NULL;
+            const uint8_t *row = NULL;
+
+            if (item_id == 0u ||
+                combat_missile_class(combat, item_id) != 0u) {
+                slot->staged = 0;
+                slot->member = -1;
+                continue;
+            }
+            if (combat_item(combat, item_id, &def, &row) !=
+                    YT2_STATUS_OK ||
+                def == NULL) {
+                slot->staged = 0;
+                slot->member = -1;
+                continue;
+            }
+            slot->status = (uint16_t)w2;
+            slot->amount = (uint16_t)item_id;
+            slot->aux = (uint16_t)(((combat_read16(def + 12u) & 0xC000u) != 0u &&
+                                    row != NULL)
+                                       ? combat_read16(row + 4u)
+                                       : (row != NULL
+                                              ? combat_read16(row + 8u)
+                                              : 0u));
+        } else {
+            slot->staged = 0;
+            slot->member = -1;
+        }
+    }
+    combat_apply_damage(combat, present, context);
+}
+
 /* fn_15FBC: the wipe check. Returns at the first live member;
    with none alive, paints the death screen (fn_1B382: SFX 19,
    plain chrome, present) and flags the caller for menu 0x70 +
@@ -2700,6 +2870,178 @@ static void combat_monster_calc(yt2_combat *combat, yt2_room_object *monster,
         slot->aux = (uint16_t)die;
         slot->staged = 1;
         combat->damage_roll = 1u;
+    }
+}
+
+/*
+ * fn_0A14B periodic idle effects. Gate f505e&0x1800 (move axis
+ * bits, force-set at combat entry). The survival alt leg
+ * (transfer bit 1) runs on every gated call after its signed
+ * counter wraps positive; the normal legs fire on the 40-call
+ * cadence: effect 2 HP by status 2000/4000/8000 (+12/+6/+3),
+ * then effect 14 MP by status 80/100/200 (+16/+8/+4, MP>0
+ * required). Slots re-clear between legs (fn_08120).
+ */
+void yt2_combat_idle_effects(yt2_combat *combat,
+                             yt2_room_present_fn present, void *context)
+{
+    yt2_room *room;
+    yt2_party *party;
+    unsigned int i;
+
+    if (combat == NULL || combat->room == NULL ||
+        combat->room->party == NULL) {
+        return;
+    }
+    room = combat->room;
+    party = room->party;
+    if ((room->f505e & 0x1800u) == 0u && room->idle_pending == 0u) {
+        return;
+    }
+    /* Drain sites run after room_post_move cleared the axis bits;
+       idle_pending (set while they were live) is the gate B1 saw
+       inside fn_09F1C before loc_013D4 cleared them. */
+    room->idle_pending = 0u;
+    room->f5064 &= (uint16_t)~0x0100u;
+    /* Alt leg (sub_0A2F9): signed counter, survival thresholds. */
+    if ((party->transfer_flags & 2u) != 0u) {
+        party->idle_alt++;
+        if (party->idle_alt >= 0) {
+            int any = 0;
+
+            party->idle_alt = 1;
+            combat_slots_clear(combat);
+            for (i = 0u; i < 4u; i++) {
+                unsigned int roster = party->assigned[i];
+                yt2_character *member;
+                yt2_combat_damage *slot;
+                int surv;
+                unsigned int amount;
+
+                if (roster == 0u) {
+                    break;
+                }
+                if (roster > YT2_ROSTER_SLOTS) {
+                    continue;
+                }
+                member = &party->roster[roster - 1u];
+                if ((member->status & 0x40u) != 0u) {
+                    continue;
+                }
+                surv = (int)member->current.skills.survival;
+                if (surv > 0x96) {
+                    continue;
+                }
+                amount = surv <= 0x37 ? 12u : surv <= 0x4B ? 9u
+                         : surv <= 0x50 ? 6u : surv <= 0x64 ? 3u : 0u;
+                if (amount == 0u) {
+                    continue;
+                }
+                slot = &combat->damage_slots[i];
+                slot->effect = 2u;
+                slot->member = (int)i;
+                slot->amount = (uint16_t)amount;
+                slot->staged = 1;
+                any = 1;
+            }
+            if (any) {
+                combat_apply_damage(combat, present, context);
+            }
+        }
+    }
+    party->idle_counter++;
+    if (party->idle_counter < 0x28) {
+        return;
+    }
+    party->idle_counter = 1;
+    /* Effect-2 leg (sub_0A213). */
+    {
+        int any = 0;
+
+        combat_slots_clear(combat);
+        for (i = 0u; i < 4u; i++) {
+            unsigned int roster = party->assigned[i];
+            yt2_character *member;
+            yt2_combat_damage *slot;
+            unsigned int amount = 0u;
+
+            if (roster == 0u) {
+                break;
+            }
+            if (roster > YT2_ROSTER_SLOTS) {
+                continue;
+            }
+            member = &party->roster[roster - 1u];
+            if ((member->status & 0x1C40u) != 0u) {
+                continue;
+            }
+            if ((member->status & 0x2000u) != 0u) {
+                amount += 12u;
+            }
+            if ((member->status & 0x4000u) != 0u) {
+                amount += 6u;
+            }
+            if ((member->status & 0x8000u) != 0u) {
+                amount += 3u;
+            }
+            if (amount == 0u) {
+                continue;
+            }
+            slot = &combat->damage_slots[i];
+            slot->effect = 2u;
+            slot->member = (int)i;
+            slot->amount = (uint16_t)amount;
+            slot->staged = 1;
+            any = 1;
+        }
+        if (any) {
+            combat_apply_damage(combat, present, context);
+        }
+    }
+    /* Effect-14 leg (sub_0A25B). */
+    {
+        int any = 0;
+
+        combat_slots_clear(combat);
+        for (i = 0u; i < 4u; i++) {
+            unsigned int roster = party->assigned[i];
+            yt2_character *member;
+            yt2_combat_damage *slot;
+            unsigned int amount = 0u;
+
+            if (roster == 0u) {
+                break;
+            }
+            if (roster > YT2_ROSTER_SLOTS) {
+                continue;
+            }
+            member = &party->roster[roster - 1u];
+            if ((member->status & 0x1C40u) != 0u ||
+                member->current.combat.magic_points == 0u) {
+                continue;
+            }
+            if ((member->status & 0x80u) != 0u) {
+                amount += 16u;
+            }
+            if ((member->status & 0x100u) != 0u) {
+                amount += 8u;
+            }
+            if ((member->status & 0x200u) != 0u) {
+                amount += 4u;
+            }
+            if (amount == 0u) {
+                continue;
+            }
+            slot = &combat->damage_slots[i];
+            slot->effect = 14u;
+            slot->member = (int)i;
+            slot->amount = (uint16_t)amount;
+            slot->staged = 1;
+            any = 1;
+        }
+        if (any) {
+            combat_apply_damage(combat, present, context);
+        }
     }
 }
 
@@ -10625,6 +10967,8 @@ static int combat_camp_rest(yt2_combat *combat,
         combat_sfx(combat, 3u);
         return yt2_combat_repaint(combat, present, context);
     }
+    /* fn_0E7B2 entry: toll flush (fn_0FE63) before the hours pass. */
+    yt2_room_toll_flush(combat->room);
     combat_campfire_paint(combat, present, context);
     combat_camp_fade(combat, 0, present, context);
     for (unsigned int i = 0u; i < 8u; i++) {
@@ -10633,6 +10977,8 @@ static int combat_camp_rest(yt2_combat *combat,
             break;
         }
         yt2_dialogue_camp_advance(party, 0x3Cu);
+        combat->room->shade_scene = party->scene;
+        yt2_room_sky_select(combat->room);
         yt2_room_sector_music(combat->room);
         hours++;
     }
@@ -11576,8 +11922,11 @@ static int combat_cast_execute_record(yt2_combat *combat,
            cursor-armed cast returns instantly in B1.  Formal casts
            advance the clock and interrupt (no heal). */
         if (!combat->cast_cursor_armed) {
+            yt2_room_toll_flush(combat->room);
             combat_camp_fade(combat, 0, present, context);
             yt2_dialogue_camp_advance(party, 0x1E0u);
+            combat->room->shade_scene = party->scene;
+            yt2_room_sky_select(combat->room);
             yt2_room_sector_music(combat->room);
             if (formal) {
                 combat_rest_receipt(combat, 8u, 0u, 1);
@@ -12536,23 +12885,6 @@ static int combat_toll_off(yt2_combat *combat, unsigned int t)
     return 1;
 }
 
-/* sub_0A648 toll: per type, spend the snapshot counter count,
-   re-resolving (and un-lighting) one equipped unit per iteration;
-   a type with no resolvable unit stops without spending more. */
-static void combat_transfer_toll(yt2_combat *combat)
-{
-    yt2_party *party = combat->room->party;
-
-    for (unsigned int t = 0u; t < 3u; t++) {
-        unsigned int count = party->equip_counts[t];
-
-        for (unsigned int k = 0u; k < count; k++) {
-            if (!combat_toll_off(combat, t)) {
-                break;
-            }
-        }
-    }
-}
 
 /* Apply a transfer destination (fn_0A4B6 tail). */
 static void combat_transfer_apply(yt2_combat *combat,
@@ -12569,7 +12901,22 @@ static void combat_transfer_apply(yt2_combat *combat,
     if ((entry->flags & 0x8000u) != 0u) {
         party->transfer_flags |= 4u;
     } else if ((entry->flags & 0x4000u) != 0u) {
-        combat_transfer_toll(combat);
+        /* Toll transfer (sub_0A648): consume one lit toll per
+           equip count (fn_0CE82 find + fn_10AEE lit->unlit),
+           aborting that type's loop at the first miss. */
+        unsigned int t;
+
+        combat->room->f505e &= (uint16_t)~0x40u;
+        for (t = 0u; t < 3u; t++) {
+            unsigned int n = party->equip_counts[t];
+            unsigned int k;
+
+            for (k = 0u; k < n; k++) {
+                if (!combat_toll_off(combat, t)) {
+                    break;
+                }
+            }
+        }
         party->transfer_flags |= 2u;
     } else if ((entry->flags & 0x1000u) != 0u) {
         party->transfer_flags |= 1u;
@@ -13284,10 +13631,15 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
         }
         status = yt2_room_key(room, combat->surface, scancode, present,
                               context);
+        /* fn_09F1C damage arms drain before the formal loop. */
+        yt2_combat_cell_drain(combat, present, context);
+        if (room->idle_pending) {
+            yt2_combat_idle_effects(combat, present, context);
+        }
         /* Steps wipe VRAM ink (award/prompt side panels do not repaint). */
         combat->award_pending = 0;
         combat->chest_side_panel_lines = 0u;
-        if ((room->f5064 & 0x1000u) != 0u) {
+        if ((room->f5064 & 0x1000u) != 0u && !combat->death_pending) {
             /* Fresh contact settles in fn_06382 at once (B1 enters
                the formal loop on the engaging step, not the next
                key). */
@@ -13688,10 +14040,14 @@ static int chest_explore_click(yt2_combat *combat, int x, int y, int right,
                          present, context) != YT2_STATUS_OK) {
             return YT2_STATUS_ERROR;
         }
+        yt2_combat_cell_drain(combat, present, context);
+        if (room->idle_pending) {
+            yt2_combat_idle_effects(combat, present, context);
+        }
         /* Steps wipe VRAM ink (mirrors the key path). */
         combat->award_pending = 0;
         combat->chest_side_panel_lines = 0u;
-        if ((room->f5064 & 0x1000u) != 0u) {
+        if ((room->f5064 & 0x1000u) != 0u && !combat->death_pending) {
             /* Fresh contact settles in fn_06382 at once. */
             yt2_combat_formal_entry(combat, present, context);
             return yt2_combat_repaint(combat, present, context);

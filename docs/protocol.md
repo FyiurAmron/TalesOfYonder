@@ -221,7 +221,8 @@ the seam builds (see `docs/stream.md`); AUDIO is implemented in the seam builds
 (they emit the driver's register writes and the PC-speaker gate) and consumed by
 the client (it keeps the per-port register file, synthesises the samples and
 renders the beep, `docs/client.md`); the port implements all six AUDIO encoders
-with no live source yet (M9); mouse INPUT and FILES are still spec-only here:
+and emits samples, control, timed OPL writes and speaker events. Mouse INPUT
+and FILES are still spec-only here:
 
 | type | message | payload after `u8 type` |
 |---|---|---|
@@ -232,7 +233,7 @@ with no live source yet (M9); mouse INPUT and FILES are still spec-only here:
 | 4 | `reset` | *(empty)* |
 | 5 | `scroll` | `i8 dy` (see "Whole-screen pans") |
 
-AUDIO (family 2), emitted by the seam builds and consumed by the client:
+AUDIO (family 2), emitted by the seam builds and B2 and consumed by the client:
 
 | type | message | payload after `u8 type` |
 |---|---|---|

@@ -193,9 +193,11 @@ static void test_time(void)
                         0u) == YT2_STATUS_OK);
     room.gates =
         YT2_ROOM_GATE_CLOCK | YT2_ROOM_GATE_SKY | YT2_ROOM_GATE_ROTATION;
-    room.sky = YT2_ROOM_EMBARK_SKY;
+    /* fn_0FE77 select for scene 0x1A4: animating forward from
+       (0x1A4-0x168)*3 = 180 with 0x71-0x3C = 53 steps left. */
+    room.sky = 180u;
     room.sky_step = 3;
-    room.sky_left = YT2_ROOM_EMBARK_SKY_LEFT;
+    room.sky_left = 53u;
     room.cd_clock = YT2_ROOM_CLOCK_RELOAD;
     room.cd_sky = YT2_ROOM_CLOCK_RELOAD;
     room.cd_rotation = YT2_ROOM_ROTATION_RELOAD;
@@ -205,8 +207,8 @@ static void test_time(void)
         CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
     }
     CHECK(party.scene == YT2_ROOM_EMBARK_SCENE + 1u);
-    CHECK(room.sky == YT2_ROOM_EMBARK_SKY + 3u);
-    CHECK(room.sky_left == YT2_ROOM_EMBARK_SKY_LEFT - 1u);
+    CHECK(room.sky == 183u);
+    CHECK(room.sky_left == 52u);
     CHECK(room.rotation_phase == 18u);
     CHECK(room.cd_rotation == 4u);
 
@@ -216,7 +218,7 @@ static void test_time(void)
         CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
     }
     CHECK(party.scene == YT2_ROOM_EMBARK_SCENE + 1u);
-    CHECK(room.sky == YT2_ROOM_EMBARK_SKY + 6u);
+    CHECK(room.sky == 186u);
 
     /* Date rollover at the 0x5A1 wrap. */
     party.scene = YT2_ROOM_SCENE_WRAP - 1u;
@@ -227,6 +229,69 @@ static void test_time(void)
     CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
     CHECK(party.scene == 1u);
     CHECK(party.day == 1u && party.month == 1u && party.year == 0x223u);
+}
+
+/* Toll cadence (fn_10073 tail + sub_0FF48): armed by outstanding
+   counters, dx=1 every fifth clock tick after the arming tick;
+   expiry un-lights the slot, spends the counter, clears the 9469
+   bit and latches v_505E 0x400. Wards ride the same processor. */
+static void test_toll_cadence(void)
+{
+    yt2_world world;
+    yt2_pictures pictures;
+    yt2_save save;
+    yt2_party party;
+    yt2_room room;
+    unsigned int i;
+
+    memset(&world, 0, sizeof(world));
+    memset(&pictures, 0, sizeof(pictures));
+    memset(&save, 0, sizeof(save));
+    memset(&party, 0, sizeof(party));
+    party.scene = YT2_ROOM_EMBARK_SCENE;
+    party.pool[0].id = 9u; /* lit candle */
+    party.pool[0].count = 1u;
+    party.equip_counts[0] = 1u;
+    party.transfer_flags = 0x2000u | 0x8000u;
+    party.ward_timers[0] = 2u;
+    party.game_speed = 3u;
+    CHECK(yt2_room_init(&room, &world, &pictures, &save, &party,
+                        0u) == YT2_STATUS_OK);
+    room.gates = YT2_ROOM_GATE_CLOCK | YT2_ROOM_GATE_A;
+    room.cd_clock = YT2_ROOM_CLOCK_RELOAD;
+    room.speed_left = 0u;
+
+    /* Countdown A expired at embark speed 0: reloads untouched
+       while speed_left stays 0 (guard), then ticks down. */
+    room.speed_left = 2u;
+    CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
+    CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
+    CHECK((room.f505e & 0x0400u) != 0u);
+    CHECK(room.speed_left == 3u);
+    room.f505e &= (uint16_t)~0x0400u;
+
+    /* Six clock ticks (91 room ticks each): arm, +5th expires. */
+    for (i = 0u; i < 91u * 5u; i++) {
+        CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
+    }
+    CHECK(party.pool[0].id == 9u);
+    for (i = 0u; i < 91u; i++) {
+        CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
+    }
+    CHECK(party.pool[0].id == 10u); /* sub_0FFD5 increments */
+    CHECK(party.pool[0].count == 0u);
+    CHECK((room.f5064 & 0x40u) != 0u); /* dx==1 expiry leg */
+    room.f5064 &= (uint16_t)~0x40u;
+    CHECK(party.equip_counts[0] == 0u);
+    CHECK((party.transfer_flags & 0x2000u) == 0u);
+    CHECK(party.ward_timers[0] == 1u);
+    /* Fifth further clock tick expires the ward. */
+    for (i = 0u; i < 91u * 5u; i++) {
+        CHECK(yt2_room_tick(&room) == YT2_STATUS_OK);
+    }
+    CHECK(party.ward_timers[0] == 0u);
+    CHECK((party.transfer_flags & 0x8000u) == 0u);
+    CHECK((room.f505e & 0x0400u) != 0u);
 }
 
 static void test_room_gate(void)
@@ -523,6 +588,7 @@ int test_room(void)
 {
     test_movement();
     test_time();
+    test_toll_cadence();
     test_room_gate();
     test_stale_keep_portraits();
     test_strip_hit();

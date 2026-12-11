@@ -296,10 +296,13 @@ int yt2_party_parse(const uint8_t *block, size_t size, yt2_party *party)
     party->transfer_flags = yt2_read_u16(block + PARTY_HEADER_TRANSFER_FLAGS);
     {
         static const unsigned int equip_offsets[3] = {0x26u, 0x2Au, 0x2Cu};
+        static const unsigned int reserved_offsets[3] = {0x24u, 0x28u, 0x2Eu};
 
         for (unsigned int i = 0u; i < 3u; i++) {
             party->equip_counts[i] =
                 yt2_read_u16(block + equip_offsets[i]);
+            party->toll_reserved[i] =
+                yt2_read_u16(block + reserved_offsets[i]);
         }
     }
     party->keyring_bits = yt2_read_u16(block + 0x22u);
@@ -311,6 +314,8 @@ int yt2_party_parse(const uint8_t *block, size_t size, yt2_party *party)
     for (unsigned int i = 0u; i < 6u; i++) {
         party->ward_timers[i] = yt2_read_u16(block + 0x34u + i * 2u);
     }
+    party->idle_counter = (int16_t)yt2_read_u16(block + 0x5Eu);
+    party->idle_alt = (int16_t)yt2_read_u16(block + 0x60u);
     party->music_id = yt2_read_u16(block + PARTY_HEADER_MUSIC_ID);
     party->sound_state = yt2_read_u16(block + PARTY_HEADER_SOUND_STATE);
     party->mean_mapping = yt2_read_u16(block + PARTY_HEADER_MEAN_MAPPING);
@@ -510,9 +515,12 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
     yt2_write_u16(block + PARTY_HEADER_TRANSFER_FLAGS, party->transfer_flags);
     {
         static const unsigned int equip_offsets[3] = {0x26u, 0x2Au, 0x2Cu};
+        static const unsigned int reserved_offsets[3] = {0x24u, 0x28u, 0x2Eu};
 
         for (unsigned int i = 0u; i < 3u; i++) {
             yt2_write_u16(block + equip_offsets[i], party->equip_counts[i]);
+            yt2_write_u16(block + reserved_offsets[i],
+                          party->toll_reserved[i]);
         }
     }
     yt2_write_u16(block + 0x22u, party->keyring_bits);
@@ -524,6 +532,8 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
     for (unsigned int i = 0u; i < 6u; i++) {
         yt2_write_u16(block + 0x34u + i * 2u, party->ward_timers[i]);
     }
+    yt2_write_u16(block + 0x5Eu, (uint16_t)party->idle_counter);
+    yt2_write_u16(block + 0x60u, (uint16_t)party->idle_alt);
     yt2_write_u16(block + PARTY_HEADER_MUSIC_ID, party->music_id);
     yt2_write_u16(block + PARTY_HEADER_SOUND_STATE, party->sound_state);
     yt2_write_u16(block + PARTY_HEADER_MEAN_MAPPING, party->mean_mapping);

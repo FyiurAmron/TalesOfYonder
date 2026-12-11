@@ -29,12 +29,6 @@
 #define YT2_ROOM_OBJECT_SLOTS 80u
 #define YT2_ROOM_OBJECT_SIZE 0x9Cu
 #define YT2_ROOM_SHADES 7u
-/* fn_0FE77 sky-select branches (scene-keyed). */
-#define YT2_ROOM_SKY_ANIM_LO 0x168u
-#define YT2_ROOM_SKY_ANIM_HI 0x1D9u
-#define YT2_ROOM_SKY_BACK 0x438u
-#define YT2_ROOM_SKY_STATIC 0x14Du
-#define YT2_ROOM_SKY_STEPS 0x71u
 
 #define YT2_ROOM_FACING_NORTH 0x8000u
 #define YT2_ROOM_FACING_SOUTH 0x4000u
@@ -69,10 +63,14 @@
 #define YT2_ROOM_GATE_CLOCK 0x4000u
 #define YT2_ROOM_GATE_SKY 0x2000u
 #define YT2_ROOM_GATE_ROTATION 0x1000u
+#define YT2_ROOM_GATE_A 0x8000u /* countdown A (fn_0FF3B) */
 #define YT2_ROOM_EMBARK_SCENE 0x1A4u
-/* Live E0-FF window at embark (v_9581 itself sits one step ahead). */
-#define YT2_ROOM_EMBARK_SKY 0xEAu
-#define YT2_ROOM_EMBARK_SKY_LEFT 0x22u
+/* fn_0FE77 sky-select branches (scene-keyed). */
+#define YT2_ROOM_SKY_ANIM_LO 0x168u
+#define YT2_ROOM_SKY_ANIM_HI 0x1D9u
+#define YT2_ROOM_SKY_BACK 0x438u
+#define YT2_ROOM_SKY_STATIC 0x14Du
+#define YT2_ROOM_SKY_STEPS 0x71u
 #define YT2_ROOM_SCENE_WRAP 0x5A1u
 
 typedef struct yt2_room_cell {
@@ -202,8 +200,9 @@ typedef struct yt2_room {
     uint16_t gates;
     uint16_t cd_clock;
     uint16_t cd_sky;
-    int gathered;
     uint16_t cd_rotation;
+    uint16_t cd_toll;           /* v_50F0: toll tick divider */
+    int gathered;               /* fn_12691 snapshot taken (border live) */
     uint16_t sector_cache;      /* v_0C42: last sector music index */
     uint16_t sector_music;      /* fn_1591E live track (v_MusicId via
                                    fn_PlayMusic; never the save word
@@ -224,6 +223,17 @@ typedef struct yt2_room {
     unsigned int tick;
     /* Last sound effect id (v_5142 step / v_5148 bump / 0xA teleport). */
     uint16_t last_sfx;
+    /* Step-cell request (fn_09F1C non-teleport arms): kind 1 =
+       first-only purse effects 15/16/17, 2 = equip effects 43/1,
+       3 = default effect; drained by the combat layer. */
+    uint16_t cell_kind;
+    uint16_t cell_effect;
+    uint16_t cell_w2;
+    uint16_t cell_w3;
+    uint16_t cell_pending;
+    /* fn_0A14B idle-effect request for this step (no step record
+       matched, or a damage arm queued): combat drains it. */
+    uint16_t idle_pending;
     /* Door-bump pending (loc_01236): the combat layer paints the
        fn_0784D lock info for the facing door cell. */
     unsigned int bump_door_pending;
@@ -384,8 +394,15 @@ int yt2_room_camp_allowed(const yt2_room *room);
 /* One game tick: countdowns, gates, rotation/sky/scene events. */
 int yt2_room_tick(yt2_room *room);
 
-/* fn_1591E: on sector change, load the sector music id into the
-   party music word (and trigger playback in the live port). */
+/* fn_0FE63: expire all tolls and wards at once (dx 9999) when the
+   toll processor is armed (counters or wards outstanding). */
+void yt2_room_toll_flush(yt2_room *room);
+
+/* fn_0FE77: reselect the sky window from the live scene word. */
+void yt2_room_sky_select(yt2_room *room);
+
+/* fn_1591E: on sector change, play the sector track directly; the
+   live id lands in room->sector_music, not the v_94A1 save word. */
 void yt2_room_sector_music(yt2_room *room);
 
 /* True when the rotator stepped on the last tick (caller re-presents). */

@@ -3339,6 +3339,190 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* Step-cell drain (fn_09F1C arms): fabricated room requests
+       stage and apply through the damage pipeline exactly as the
+       asm loops do. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_character *hero;
+        unsigned int hp0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        hero = &party->roster[0];
+        /* Default arm: effect 2 rolled HP damage on the hero. */
+        hp0 = hero->current.combat.hit_points;
+        fix.room.cell_kind = 3u;
+        fix.room.cell_effect = 2u;
+        fix.room.cell_w2 = 17u;
+        fix.room.cell_w3 = 0u;
+        fix.room.cell_pending = 1u;
+        yt2_combat_cell_drain(&fix.combat, test_present_count, &frames);
+        CHECK(fix.room.cell_pending == 0u);
+        CHECK(hero->current.combat.hit_points < hp0);
+        /* Deadened members skip the staging entirely. */
+        hero->status |= 0x40u;
+        party->roster[5].status |= 0x40u;
+        hp0 = hero->current.combat.hit_points;
+        fix.room.cell_kind = 3u;
+        fix.room.cell_effect = 2u;
+        fix.room.cell_w2 = 17u;
+        fix.room.cell_w3 = 0u;
+        fix.room.cell_pending = 1u;
+        yt2_combat_cell_drain(&fix.combat, test_present_count, &frames);
+        CHECK(hero->current.combat.hit_points == hp0);
+        hero->status &= (uint16_t)~0x40u;
+        party->roster[5].status &= (uint16_t)~0x40u;
+        /* First-only purse arm: effect 15 drains BCD (w2,w3) once
+           from the shared purse, not per member. */
+        party->gold[2] = 0x01u;
+        party->gold[3] = 0x00u;
+        fix.room.cell_kind = 1u;
+        fix.room.cell_effect = 15u;
+        fix.room.cell_w2 = 0u;
+        fix.room.cell_w3 = 0x50u; /* BCD 50 */
+        fix.room.cell_pending = 1u;
+        yt2_combat_cell_drain(&fix.combat, test_present_count, &frames);
+        CHECK(party->gold[2] == 0u);
+        CHECK(party->gold[3] == 0x50u);
+        /* Equip arm (effect 1 strip): the amount item's def weight
+           leaves the hero's carried weight. */
+        hero->equipment[2].id = 418u; /* missile-class 0 (accept) */
+        hero->carried_weight = 100u;
+        fix.room.cell_kind = 2u;
+        fix.room.cell_effect = 1u;
+        fix.room.cell_w2 = 0x142u;
+        fix.room.cell_w3 = 0u;
+        fix.room.cell_pending = 1u;
+        yt2_combat_cell_drain(&fix.combat, test_present_count, &frames);
+        CHECK(fix.room.cell_pending == 0u);
+        {
+            const uint8_t *def418 = yt2_item_def(fix.combat.items, 418u);
+
+            CHECK(def418 != NULL);
+            CHECK(hero->carried_weight ==
+                  100u - (def418[10] | ((unsigned int)def418[11] << 8)));
+            /* Staging zeroes the addressed word (0x142 equipment). */
+            CHECK(hero->equipment[2].id == 0u);
+        }
+        test_formal_free(&fix);
+    }
+
+    /* Idle effects (fn_0A14B): 40-call cadence legs stage effect 2
+       (HP by status 2000h/4000h/8000h) then effect 14 (MP by
+       80h/100h/200h); the transfer-bit alt leg stages effect 2
+       by survival thresholds on every gated call. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_character *hero;
+        unsigned int hp0;
+        unsigned int mp0;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        hero = &party->roster[0];
+        hero->current.combat.magic_points = 50u;
+        /* Gate off: nothing fires, counter untouched. */
+        party->idle_counter = 0x27;
+        hero->status |= 0x2000u;
+        hp0 = hero->current.combat.hit_points;
+        yt2_combat_idle_effects(&fix.combat, test_present_count, &frames);
+        CHECK(hero->current.combat.hit_points == hp0);
+        CHECK(party->idle_counter == 0x27);
+        /* Cadence fires at 40: HP -12, counter resets to 1. */
+        fix.room.f505e |= 0x0800u;
+        yt2_combat_idle_effects(&fix.combat, test_present_count, &frames);
+        CHECK(hero->current.combat.hit_points == hp0 - 12u);
+        CHECK(party->idle_counter == 1);
+        /* Below cadence: inc only. */
+        hp0 = hero->current.combat.hit_points;
+        yt2_combat_idle_effects(&fix.combat, test_present_count, &frames);
+        CHECK(hero->current.combat.hit_points == hp0);
+        CHECK(party->idle_counter == 2);
+        /* Effect-14 leg at cadence: MP -16 for status 80h. */
+        hero->status &= (uint16_t)~0x2000u;
+        hero->status |= 0x80u;
+        party->idle_counter = 0x27;
+        mp0 = hero->current.combat.magic_points;
+        yt2_combat_idle_effects(&fix.combat, test_present_count, &frames);
+        CHECK(hero->current.combat.magic_points == mp0 - 16u);
+        /* Alt leg: transfer bit 1, survival 20 -> HP -12 now. */
+        hero->status &= (uint16_t)~0x80u;
+        party->transfer_flags |= 2u;
+        party->idle_alt = 0;
+        party->idle_counter = 0;
+        hero->current.skills.survival = 20u;
+        hero->current.combat.hit_points = 50u;
+        hp0 = hero->current.combat.hit_points;
+        yt2_combat_idle_effects(&fix.combat, test_present_count, &frames);
+        CHECK(party->idle_alt == 1);
+        CHECK(hero->current.combat.hit_points == hp0 - 12u);
+        test_formal_free(&fix);
+    }
+
+    /* Pay gate (sub_0C8CF): a flags&0x2000 type-1 record charges
+       the header BCD cost (gold) before apply; insufficient gold
+       paints the error line and applies nothing. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+        yt2_dialogue *dialogue;
+        size_t at;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        dialogue = &fix.combat.dialogue;
+        dialogue->keyword_start = 15u;
+        dialogue->keyword_count = 100u;
+        dialogue->visible[0] = 2u;
+        dialogue->visible_count = 1u;
+        dialogue->current = 2u;
+        dialogue->state = YT2_DIALOGUE_MENU;
+        dialogue->challenge_cost[0] = 0u;
+        dialogue->challenge_cost[1] = 0u;
+        dialogue->challenge_cost[2] = 0x50u;
+        dialogue->challenge_cost[3] = 0u;
+        at = (size_t)YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
+             (15u + 2u - 1u) * (size_t)YT2_WORLD_DIALOGUE_KEYWORD_SIZE;
+        fix.world.bytes[at + 0x0Fu] |= 0x20u; /* flags | 0x2000 */
+        fix.world.bytes[at + 0x10u] = 1u;    /* type 1 (gold) */
+        fix.world.bytes[at + 0x11u] = 0u;
+        fix.combat.dialogue_open = 1;
+        party->gold[2] = 0x99u;
+        party->gold[3] = 0x99u;
+        CHECK(yt2_combat_key(&fix.combat, '1', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(dialogue->pay_error_text[0] == '\0');
+        CHECK(party->gold[2] == 0x49u && party->gold[3] == 0x99u);
+        /* Insufficient gold: error line, purse untouched. */
+        dialogue->state = YT2_DIALOGUE_MENU;
+        dialogue->visible[0] = 2u;
+        dialogue->visible_count = 1u;
+        fix.combat.dialogue_open = 1;
+        party->gold[2] = 0x01u;
+        party->gold[3] = 0x00u;
+        CHECK(yt2_combat_key(&fix.combat, '1', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(strcmp(dialogue->pay_error_text,
+                     "YOU DON'T HAVE ENOUGH GOLD.") == 0);
+        CHECK(party->gold[2] == 0x01u && party->gold[3] == 0x00u);
+        test_formal_free(&fix);
+    }
+
     /* Keyring use via pack right-press (fn_19CD2): BRONZE DOOR KEY
        (0x29, row0 0x4050) matches the locked door at (167,34)
        (words0 0x4001, hi byte 0x40) through the row0&0x40 direct
@@ -4280,58 +4464,6 @@ int test_combat(void)
         CHECK(yt2_combat_key(&fix.combat, ' ', test_present_count,
                              &frames) == YT2_STATUS_OK);
         CHECK(obj->hp == 2000u);
-        test_formal_free(&fix);
-    }
-    /* Pay gate (sub_0C8CF): a flags&0x2000 type-1 record charges
-       the header BCD cost (gold) before apply; insufficient gold
-       paints the error line and applies nothing. */
-    {
-        test_formal fix;
-        unsigned int frames = 0u;
-        yt2_party *party;
-        yt2_dialogue *dialogue;
-        size_t at;
-
-        if (!test_formal_init(&fix)) {
-            return test_failures == 0;
-        }
-        fix.room.f5064 &= (uint16_t)~0x1000u;
-        party = fix.room.party;
-        dialogue = &fix.combat.dialogue;
-        dialogue->keyword_start = 15u;
-        dialogue->keyword_count = 100u;
-        dialogue->visible[0] = 2u;
-        dialogue->visible_count = 1u;
-        dialogue->current = 2u;
-        dialogue->state = YT2_DIALOGUE_MENU;
-        dialogue->challenge_cost[0] = 0u;
-        dialogue->challenge_cost[1] = 0u;
-        dialogue->challenge_cost[2] = 0x50u;
-        dialogue->challenge_cost[3] = 0u;
-        at = (size_t)YT2_WORLD_DIALOGUE_KEYWORD_OFFSET +
-             (15u + 2u - 1u) * (size_t)YT2_WORLD_DIALOGUE_KEYWORD_SIZE;
-        fix.world.bytes[at + 0x0Fu] |= 0x20u; /* flags | 0x2000 */
-        fix.world.bytes[at + 0x10u] = 1u;    /* type 1 (gold) */
-        fix.world.bytes[at + 0x11u] = 0u;
-        fix.combat.dialogue_open = 1;
-        party->gold[2] = 0x99u;
-        party->gold[3] = 0x99u;
-        CHECK(yt2_combat_key(&fix.combat, '1', test_present_count,
-                             &frames) == YT2_STATUS_OK);
-        CHECK(dialogue->pay_error_text[0] == '\0');
-        CHECK(party->gold[2] == 0x49u && party->gold[3] == 0x99u);
-        /* Insufficient gold: error line, purse untouched. */
-        dialogue->state = YT2_DIALOGUE_MENU;
-        dialogue->visible[0] = 2u;
-        dialogue->visible_count = 1u;
-        fix.combat.dialogue_open = 1;
-        party->gold[2] = 0x01u;
-        party->gold[3] = 0x00u;
-        CHECK(yt2_combat_key(&fix.combat, '1', test_present_count,
-                             &frames) == YT2_STATUS_OK);
-        CHECK(strcmp(dialogue->pay_error_text,
-                     "YOU DON'T HAVE ENOUGH GOLD.") == 0);
-        CHECK(party->gold[2] == 0x01u && party->gold[3] == 0x00u);
         test_formal_free(&fix);
     }
     return test_failures == 0;

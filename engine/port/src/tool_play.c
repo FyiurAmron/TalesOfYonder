@@ -2049,7 +2049,7 @@ static void session_key(play_state *state, const yt2_input_event *event,
             return;
         }
         /* Main-loop dispatch (tbl_KeyDispatch/tbl_ScanDispatch): arrows
-           move, D opens the in-game menu, R opens the game menu (unported),
+           move, D opens the in-game menu, R rests (camp via combat),
            everything else is silent (loc_00817 ignores ESC/Q/junk). */
         if (state->have_combat && state->combat.password_target_open) {
             /* fn_199A8 target wait owns keys: ESC cancels, the rest
@@ -2194,6 +2194,18 @@ static void session_key(play_state *state, const yt2_input_event *event,
                        state->room.last_sfx);
                 play_emit_sfx(state, state->room.last_sfx, state->tick);
             }
+            /* Step-cell damage arms (fn_09F1C) drain here, ahead
+               of the formal entry; their SFX ride the drain. */
+            if (state->have_combat && state->room.cell_pending) {
+                yt2_combat_cell_drain(&state->combat, explore_present,
+                                      state);
+                session_drain_sfx(state);
+            }
+            if (state->have_combat && state->room.idle_pending) {
+                yt2_combat_idle_effects(&state->combat, explore_present,
+                                        state);
+                session_drain_sfx(state);
+            }
             /* Door bump: the room flagged loc_01236; paint the
                fn_0784D lock info through the combat layer. */
             if (state->have_combat && state->room.bump_door_pending) {
@@ -2207,7 +2219,8 @@ static void session_key(play_state *state, const yt2_input_event *event,
                 state->combat.chest_side_panel_lines = 0u;
             }
             if (state->have_combat &&
-                (state->room.f5064 & 0x1000u) != 0u) {
+                (state->room.f5064 & 0x1000u) != 0u &&
+                !state->combat.death_pending) {
                 /* Fresh contact settles in fn_06382 at once. */
                 yt2_combat_formal_entry(&state->combat, explore_present,
                                         state);
@@ -2421,9 +2434,9 @@ static void session_click(play_state *state, int x, int y, int right,
         return;
     }
     if (state->session_mode == 3) {
-        /* Modal/prompt clicks (loot, pack, portraits, opener pick).
-           Explore clicks (arrows, portraits, viewport) land in
-           later slices; the combat layer ignores them. */
+        /* Modal/prompt clicks (loot, pack, portraits, opener pick)
+           and explore clicks (arrows step, portraits inspect,
+           viewport searches) route to the combat layer below. */
         if (state->map_open && !right) {
             unsigned int line;
 
@@ -3169,6 +3182,17 @@ static int run_session(play_state *state, yt2_folder_out *out,
                                                     explore_present, state);
                 }
                 explore_flush_save(state);
+            }
+            /* Idle-approach contact (fn_06382 main-loop test):
+               an engagement begun by the monster turn enters
+               formal on this pass, input or not. */
+            if (state->have_combat && !modal_frozen && idle_explore &&
+                (state->room.f5064 & 0x1000u) != 0u &&
+                !state->combat.death_pending) {
+                yt2_combat_formal_entry(&state->combat, explore_present,
+                                        state);
+                yt2_combat_repaint(&state->combat, explore_present,
+                                   state);
             }
             idle_formal = !modal_frozen && state->have_combat &&
                           (state->room.f5064 & 0x1000u) != 0u &&

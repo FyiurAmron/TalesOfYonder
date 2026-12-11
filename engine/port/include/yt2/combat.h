@@ -423,6 +423,14 @@ void yt2_combat_formal_entry(yt2_combat *combat,
  */
 int yt2_combat_explore_pulse(yt2_combat *combat,
                              yt2_room_present_fn present, void *context);
+/*
+ * Step-cell drain (fn_09F1C damage arms): consume the room
+ * cell_pending request, stage damage slots per arm (first-only
+ * purse, equip via fn_0AD46 staging, default amount), apply.
+ */
+void yt2_combat_cell_drain(yt2_combat *combat,
+                           yt2_room_present_fn present, void *context);
+
 int yt2_combat_explore_volley(yt2_combat *combat,
                               yt2_room_present_fn present, void *context);
 
@@ -465,6 +473,14 @@ void yt2_combat_sheet_retain(yt2_combat *combat);
  */
 int yt2_combat_door_bump(yt2_combat *combat,
                          yt2_room_present_fn present, void *context);
+
+/*
+ * Idle effects (fn_0A14B): gated on f505e&0x1800. Alt survival
+ * leg (transfer bit 1) fires per call; the 40-call cadence legs
+ * stage effect 2 (HP) then effect 14 (MP) by status bits.
+ */
+void yt2_combat_idle_effects(yt2_combat *combat,
+                             yt2_room_present_fn present, void *context);
 
 /*
  * Left-hold (B1's 50CC 6 press): a held portrait opens the stat
