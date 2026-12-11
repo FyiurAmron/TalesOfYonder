@@ -301,7 +301,7 @@ int yt2_party_parse(const uint8_t *block, size_t size, yt2_party *party)
         for (unsigned int i = 0u; i < 3u; i++) {
             party->equip_counts[i] =
                 yt2_read_u16(block + equip_offsets[i]);
-            party->toll_reserved[i] =
+            party->timer_reserved[i] =
                 yt2_read_u16(block + reserved_offsets[i]);
         }
     }
@@ -520,7 +520,7 @@ int yt2_party_write(uint8_t *block, size_t size, const yt2_party *party)
         for (unsigned int i = 0u; i < 3u; i++) {
             yt2_write_u16(block + equip_offsets[i], party->equip_counts[i]);
             yt2_write_u16(block + reserved_offsets[i],
-                          party->toll_reserved[i]);
+                          party->timer_reserved[i]);
         }
     }
     yt2_write_u16(block + 0x22u, party->keyring_bits);

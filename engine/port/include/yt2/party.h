@@ -211,13 +211,13 @@ typedef struct yt2_party {
     uint8_t gold[4];
     uint8_t ore[4];
     uint8_t nuore[4];
-    /* Header 0x26/0x2A/0x2C: equipped toll-item counts (9475h/79h/7Bh). */
+    /* Header 0x26/0x2A/0x2C: equipped timer-item counts (9475h/79h/7Bh). */
     uint16_t equip_counts[3];
     /* Header 0x24/0x28/0x2E: reserved words interleaved before each
-       equip count (9473h/77h/7Dh); counted only by B1's toll sum,
+       equip count (9473h/77h/7Dh); counted only by B1's timer sum,
        never written nonzero by shipped code (dead zero legs in
        fn_10AEE/fn_10B7E) — preserved for crafted-save fidelity. */
-    uint16_t toll_reserved[3];
+    uint16_t timer_reserved[3];
     /* Header 0x1A: v_9469 transfer/equipment bits (DGROUP-live). */
     uint16_t transfer_flags;
     /* Header 0x22: v_9471 keyring bits accumulated from picked-up

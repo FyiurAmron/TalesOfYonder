@@ -3555,7 +3555,7 @@ static void room_pickup(yt2_room *room)
     }
 }
 
-/* fn_09F1C: step-cell actions. Teleport and the toll flush run
+/* fn_09F1C: step-cell actions. Teleport and the timer flush run
    here; damage arms queue a request for the combat drain. */
 static void room_cell_actions(yt2_room *room, yt2_surface *dst,
                               yt2_room_present_fn present, void *context)
@@ -3597,8 +3597,8 @@ static void room_cell_actions(yt2_room *room, yt2_surface *dst,
             return;
         }
         if ((flags & 0x2000u) != 0u) {
-            /* fn_0FE63 toll restore at dx 9999, stale render. */
-            yt2_room_toll_flush(room);
+            /* fn_0FE63 timer restore at dx 9999, stale render. */
+            yt2_room_timer_flush(room);
             yt2_room_render_stale(room, dst);
             if (present != NULL) {
                 present(context);
@@ -3952,14 +3952,14 @@ static void room_ward_tick_dx(yt2_room *room, unsigned int dx)
     }
 }
 
-/* sub_0FF48 toll sum (reserved words + equip counters + wards;
+/* sub_0FF48 timer sum (reserved words + equip counters + wards;
    the reserved three are zero in every shipped save). */
-static unsigned int room_toll_sum(const yt2_room *room)
+static unsigned int room_timer_sum(const yt2_room *room)
 {
     unsigned int sum = 0u;
 
     for (unsigned int i = 0u; i < 3u; i++) {
-        sum += room->party->toll_reserved[i];
+        sum += room->party->timer_reserved[i];
         sum += room->party->equip_counts[i];
     }
     for (unsigned int i = 0u; i < 6u; i++) {
@@ -3968,9 +3968,9 @@ static unsigned int room_toll_sum(const yt2_room *room)
     return sum;
 }
 
-/* sub_0FFD5 per-slot toll expiry (lit toll ids only): expiry
+/* sub_0FFD5 per-slot timer expiry (lit timer ids only): expiry
    increments the id (9->10, 15->16, 12->13) in B1. */
-static void room_toll_slot(yt2_room *room, yt2_item *slot, unsigned int dx)
+static void room_timer_slot(yt2_room *room, yt2_item *slot, unsigned int dx)
 {
     static const uint16_t bits[3] = {0x2000u, 0x0800u, 0x0400u};
     yt2_party *party = room->party;
@@ -4003,12 +4003,12 @@ static void room_toll_slot(yt2_room *room, yt2_item *slot, unsigned int dx)
 }
 
 /* sub_0FF48: pool slots, assigned packs, then the ward leg. */
-static void room_toll_tick(yt2_room *room, unsigned int dx)
+static void room_timer_tick(yt2_room *room, unsigned int dx)
 {
     yt2_party *party = room->party;
 
     for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
-        room_toll_slot(room, &party->pool[i], dx);
+        room_timer_slot(room, &party->pool[i], dx);
     }
     for (unsigned int m = 0u; m < YT2_PARTY_ASSIGNED_MAX; m++) {
         unsigned int slot = party->assigned[m];
@@ -4019,20 +4019,20 @@ static void room_toll_tick(yt2_room *room, unsigned int dx)
         }
         member = &party->roster[slot - 1u];
         for (unsigned int i = 0u; i < YT2_PACK_SLOTS; i++) {
-            room_toll_slot(room, &member->pack[i], dx);
+            room_timer_slot(room, &member->pack[i], dx);
         }
     }
     room_ward_tick_dx(room, dx);
 }
 
-/* fn_0FE63: transition/camp flush of every toll and ward. */
-void yt2_room_toll_flush(yt2_room *room)
+/* fn_0FE63: transition/camp flush of every timer and ward. */
+void yt2_room_timer_flush(yt2_room *room)
 {
     if (room == NULL || room->party == NULL ||
-        room_toll_sum(room) == 0u) {
+        room_timer_sum(room) == 0u) {
         return;
     }
-    room_toll_tick(room, 9999u);
+    room_timer_tick(room, 9999u);
 }
 
 /* fn_0FE77: select the sky window from the live scene word. */
@@ -4070,17 +4070,17 @@ void yt2_room_sky_select(yt2_room *room)
 /* fn_10073: clock tick (scene +1, date rollover at the wrap). */
 static void room_clock_tick(yt2_room *room)
 {
-    /* Toll cadence (fn_10073 tail): while any counter or ward is
+    /* Timer cadence (fn_10073 tail): while any counter or ward is
        outstanding, sub_0FF48 runs with dx 1 every fifth tick. */
-    if (room_toll_sum(room) != 0u) {
-        if (room->cd_toll == 0u) {
-            room->cd_toll = 5u;
-        } else if (--room->cd_toll == 0u) {
-            room_toll_tick(room, 1u);
-            room->cd_toll = 5u;
+    if (room_timer_sum(room) != 0u) {
+        if (room->cd_timer == 0u) {
+            room->cd_timer = 5u;
+        } else if (--room->cd_timer == 0u) {
+            room_timer_tick(room, 1u);
+            room->cd_timer = 5u;
         }
     } else {
-        room->cd_toll = 0u;
+        room->cd_timer = 0u;
     }
     room->party->scene++;
     if (room->party->scene == YT2_ROOM_SKY_ANIM_LO ||
@@ -4318,7 +4318,7 @@ int yt2_room_embark(yt2_room *room, yt2_surface *surface,
                   YT2_ROOM_GATE_A;
     room->cd_clock = YT2_ROOM_CLOCK_RELOAD;
     room->cd_rotation = YT2_ROOM_ROTATION_RELOAD;
-    room->cd_toll = 0u;
+    room->cd_timer = 0u;
     yt2_room_sky_select(room);
     room->speed_left = room->party->game_speed;
     room->shade_scene = room->party->scene;

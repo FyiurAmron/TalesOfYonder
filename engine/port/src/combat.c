@@ -123,9 +123,9 @@ static int combat_transfer_consume(yt2_combat *combat, unsigned int id);
 static int combat_pack_staged_price(yt2_combat *combat, unsigned int id,
                                     const uint8_t *def, uint8_t out[4]);
 static void combat_flush_staged(yt2_combat *combat);
-static int combat_toll_transform(yt2_combat *combat, unsigned int from,
+static int combat_timer_transform(yt2_combat *combat, unsigned int from,
                                  unsigned int to);
-static int combat_toll_off(yt2_combat *combat, unsigned int t);
+static int combat_timer_off(yt2_combat *combat, unsigned int t);
 static uint8_t *combat_bolt_stage(yt2_combat *combat, unsigned int target,
                                   unsigned int picid,
                                   const uint8_t *shade_src);
@@ -7477,9 +7477,9 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         return;
     }
     if (id == 8u || id == 14u || id == 11u) {
-        /* Equip toll equipment (fn_10B7E): 9469 bit + counter, and
+        /* Equip timer equipment (fn_10B7E): 9469 bit + counter, and
            the found slot's id lights in place (8->9, 14->15,
-           11->12). The 50F6 toll-tick arm rides the S0FBA slice. */
+           11->12). The 50F6 timer-tick arm rides the S0FBA slice. */
         static const uint16_t bits[3] = {0x2000u, 0x0800u, 0x0400u};
 
         if ((party->transfer_flags & 2u) != 0u) {
@@ -7489,7 +7489,7 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         t = id == 8u ? 0u : id == 14u ? 1u : 2u;
         party->transfer_flags |= bits[t];
         party->equip_counts[t]++;
-        (void)combat_toll_transform(combat, id, id + 1u);
+        (void)combat_timer_transform(combat, id, id + 1u);
         pack_paint_member(combat, pack_member);
         if (present != NULL) {
             present(context);
@@ -7497,10 +7497,10 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
         return;
     }
     if (id == 9u || id == 15u || id == 12u) {
-        /* Consume toll equipment (fn_10AEE): lit slot rewrites to
+        /* Consume timer equipment (fn_10AEE): lit slot rewrites to
            its unlit id; the unit is not deleted. */
         t = id == 9u ? 0u : id == 15u ? 1u : 2u;
-        (void)combat_toll_off(combat, t);
+        (void)combat_timer_off(combat, t);
         pack_paint_member(combat, pack_member);
         if (present != NULL) {
             present(context);
@@ -11492,8 +11492,8 @@ static int combat_camp_rest(yt2_combat *combat,
         combat_sfx(combat, 3u);
         return yt2_combat_repaint(combat, present, context);
     }
-    /* fn_0E7B2 entry: toll flush (fn_0FE63) before the hours pass. */
-    yt2_room_toll_flush(combat->room);
+    /* fn_0E7B2 entry: timer flush (fn_0FE63) before the hours pass. */
+    yt2_room_timer_flush(combat->room);
     combat_campfire_paint(combat, present, context);
     combat_camp_fade(combat, 0, present, context);
     for (unsigned int i = 0u; i < 8u; i++) {
@@ -12447,8 +12447,17 @@ static int combat_cast_execute_record(yt2_combat *combat,
            cursor-armed cast returns instantly in B1.  Formal casts
            advance the clock and interrupt (no heal). */
         if (!combat->cast_cursor_armed) {
-            yt2_room_toll_flush(combat->room);
+            /* loc_0E863 with 505E 2 set: FadeOut first, then the
+               fn_0FE63 timer flush, then the single +0x1E0 jump.
+               No campfire paint on this path (B1 jumps straight
+               from the cast branch to loc_0E863).  The cast panel
+               is closed and the explore frame repainted before
+               the fade (B1 fades the explore frame, not the
+               panel), so repaint lit first. */
+            combat->cast_open = 0;
+            (void)yt2_combat_repaint(combat, present, context);
             combat_camp_fade(combat, 0, present, context);
+            yt2_room_timer_flush(combat->room);
             yt2_dialogue_camp_advance(party, 0x1E0u);
             combat->room->shade_scene = party->scene;
             yt2_room_sky_select(combat->room);
@@ -13191,7 +13200,7 @@ static int combat_dialogue_try_open(yt2_combat *combat, unsigned int npc,
 }
 
 
-/* Toll consume (sub_0A648/fn_10AEE): remove one unit of item `id` from
+/* Timer consume (sub_0A648/fn_10AEE): remove one unit of item `id` from
    the pool, any assigned pack, then equipment (fn_0CE82 order).
    Returns the remaining equipped-side count source for bit clearing
    via the caller-side recount, or -1 when not held. */
@@ -13350,8 +13359,8 @@ static int combat_transfer_consume(yt2_combat *combat, unsigned int id)
 }
 
 /* sub_10BE4 slot resolution (fn_0CE82 order): rewrite the found
-   slot's id word in place (toll lighting 8->9 etc.), count kept. */
-static int combat_toll_transform(yt2_combat *combat, unsigned int from,
+   slot's id word in place (timer lighting 8->9 etc.), count kept. */
+static int combat_timer_transform(yt2_combat *combat, unsigned int from,
                                  unsigned int to)
 {
     yt2_party *party = combat->room->party;
@@ -13390,14 +13399,14 @@ static int combat_toll_transform(yt2_combat *combat, unsigned int from,
 
 /* fn_10AEE: counter-- (clearing the 9469 bit at zero) and the lit
    slot rewrites to its unlit id; SFX 9. */
-static int combat_toll_off(yt2_combat *combat, unsigned int t)
+static int combat_timer_off(yt2_combat *combat, unsigned int t)
 {
     static const unsigned int lit[3] = {9u, 15u, 12u};
     static const unsigned int unlit[3] = {8u, 14u, 11u};
     static const uint16_t bits[3] = {0x2000u, 0x0800u, 0x0400u};
     yt2_party *party = combat->room->party;
 
-    if (!combat_toll_transform(combat, lit[t], unlit[t])) {
+    if (!combat_timer_transform(combat, lit[t], unlit[t])) {
         return 0;
     }
     if (party->equip_counts[t] > 0u) {
@@ -13426,7 +13435,7 @@ static void combat_transfer_apply(yt2_combat *combat,
     if ((entry->flags & 0x8000u) != 0u) {
         party->transfer_flags |= 4u;
     } else if ((entry->flags & 0x4000u) != 0u) {
-        /* Toll transfer (sub_0A648): consume one lit toll per
+        /* Timer transfer (sub_0A648): consume one lit timer per
            equip count (fn_0CE82 find + fn_10AEE lit->unlit),
            aborting that type's loop at the first miss. */
         unsigned int t;
@@ -13437,7 +13446,7 @@ static void combat_transfer_apply(yt2_combat *combat,
             unsigned int k;
 
             for (k = 0u; k < n; k++) {
-                if (!combat_toll_off(combat, t)) {
+                if (!combat_timer_off(combat, t)) {
                     break;
                 }
             }

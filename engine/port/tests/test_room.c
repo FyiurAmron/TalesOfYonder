@@ -231,11 +231,11 @@ static void test_time(void)
     CHECK(party.day == 1u && party.month == 1u && party.year == 0x223u);
 }
 
-/* Toll cadence (fn_10073 tail + sub_0FF48): armed by outstanding
+/* Timer cadence (fn_10073 tail + sub_0FF48): armed by outstanding
    counters, dx=1 every fifth clock tick after the arming tick;
    expiry un-lights the slot, spends the counter, clears the 9469
    bit and latches v_505E 0x400. Wards ride the same processor. */
-static void test_toll_cadence(void)
+static void test_timer_cadence(void)
 {
     yt2_world world;
     yt2_pictures pictures;
@@ -588,7 +588,7 @@ int test_room(void)
 {
     test_movement();
     test_time();
-    test_toll_cadence();
+    test_timer_cadence();
     test_room_gate();
     test_stale_keep_portraits();
     test_strip_hit();

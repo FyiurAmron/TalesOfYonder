@@ -202,7 +202,7 @@ typedef struct yt2_room {
     uint16_t cd_clock;
     uint16_t cd_sky;
     uint16_t cd_rotation;
-    uint16_t cd_toll;           /* v_50F0: toll tick divider */
+    uint16_t cd_timer;           /* v_50F0: timer tick divider */
     int gathered;               /* fn_12691 snapshot taken (border live) */
     uint16_t sector_cache;      /* v_0C42: last sector music index */
     uint16_t sector_music;      /* fn_1591E live track (v_MusicId via
@@ -340,7 +340,7 @@ int yt2_room_door_entry_at(const yt2_room *room, unsigned int x,
                            uint16_t *data);
 
 /* Camp eligibility (sub_0EB80 + fn_0A111): nonzero when the party
-   may rest here (no toll-transfer bit, view column 46 object not
+   may rest here (no timer-transfer bit, view column 46 object not
    in the blocked set, current cell not a step-action cell). */
 int yt2_room_camp_allowed(const yt2_room *room);
 
@@ -388,16 +388,16 @@ int yt2_room_door_entry_at(const yt2_room *room, unsigned int x,
                            uint16_t *data);
 
 /* Camp eligibility (sub_0EB80 + fn_0A111): nonzero when the party
-   may rest here (no toll-transfer bit, view column 46 object not
+   may rest here (no timer-transfer bit, view column 46 object not
    in the blocked set, current cell not a step-action cell). */
 int yt2_room_camp_allowed(const yt2_room *room);
 
 /* One game tick: countdowns, gates, rotation/sky/scene events. */
 int yt2_room_tick(yt2_room *room);
 
-/* fn_0FE63: expire all tolls and wards at once (dx 9999) when the
-   toll processor is armed (counters or wards outstanding). */
-void yt2_room_toll_flush(yt2_room *room);
+/* fn_0FE63: expire all timers and wards at once (dx 9999) when the
+   timer processor is armed (counters or wards outstanding). */
+void yt2_room_timer_flush(yt2_room *room);
 
 /* fn_0FE77: reselect the sky window from the live scene word. */
 void yt2_room_sky_select(yt2_room *room);

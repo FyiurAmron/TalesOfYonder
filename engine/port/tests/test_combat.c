@@ -1770,7 +1770,7 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
-    /* Toll equip/consume (fn_10B7E/fn_10AEE): the pack slot's id
+    /* Timer equip/consume (fn_10B7E/fn_10AEE): the pack slot's id
        lights in place (8->9) with counter+bit; consuming rewrites
        it back to 8 instead of deleting the unit. */
     {

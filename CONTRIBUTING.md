@@ -126,8 +126,9 @@ Stage B has two separate products; do not mix them. The rules are in
   through small service interfaces only.
 - B2 rules: explicit widths where the on-disk format demands them, no UB, normal
   C control flow, and a style that translates cleanly to C#.
-- Every B2 module lands with differential tests against B1 and the DOS oracle
-  before the next slice starts; B1 is never linked into B2.
+- Every B2 module lands with differential tests against B1 (`build/c/yt2game`)
+  before the next slice starts; no DOS capture is a prerequisite, and B1 is
+  never linked into B2.
 
 `engine/c/tools/build.sh` writes the Linux binaries under `build/c/`;
 `engine/c/tools/build-mingw.sh` (wrapped by `build.bat`) cross-builds the same
@@ -163,6 +164,7 @@ M9/M10 rules above still govern the product client.
 | `tools/dosbox/` | `sh tools/dosbox/baseline.sh` completes: oracle md5 `OK`, snapshots + save states present |
 | `client/` | build, replay, timed session, audio and optional serial-link gates (see `tests/README.md`) |
 | `engine/c/` | `sh tests/c/run.sh`: unit tests, asm-fixture parity, client/Python render match, scripted/live input, stream + null backends; `tests/c/windows.sh` when MinGW-w64 and Wine are present |
+| B2 music vs B1 | `sh tests/port-music/run.sh`: B1 `yt2game` first-track tuples vs B2; no DRO/asm capture participates |
 | Windows bundle | `tools/publish-win.sh --server asm` or `--server c` -> `yt2-win-x64.zip`; target smoke test |
 | docs | paths/links plausible; `docs/progress.md` updated for milestones and `docs/roadmap.md` next steps current |
 | C / C# (future) | unit tests + replay/checkpoint harness green |

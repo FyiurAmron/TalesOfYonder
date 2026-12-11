@@ -87,8 +87,9 @@ Rules that make it safe:
 1. **The rebuild + MD5 check is the invariant at every step.** Any asm edit is
    accepted only if `engine/asm/swreg/tools/build.sh` still produces the exact
    bytes.
-2. **Verification is differential**: original (DOSBox-X + instrumented builds)
-   vs B1 vs B2, at unit / module / end-to-end levels.
+2. **Verification is differential**: B2 is compared against B1
+   (`build/c/yt2game`) at unit / module / end-to-end levels. No DOSBox
+   capture is a prerequisite for a B2 slice.
 3. **Annotations flow forward**: names, comments, struct layouts and EQU
    constants added to the asm become names in B1 and B2, and later names in the
    C#.
@@ -101,7 +102,7 @@ Rules that make it safe:
 6. **B1 never ships and never grows features.** It is frozen as the executable
    spec/oracle; new behavior, new abstractions and gameplay fixes go into B2 (or
    are proven in the asm oracle first).
-7. **B2 is verified against B1 and the DOS oracle.** Every B2 subsystem must
+7. **B2 is verified against B1 (`build/c/yt2game`).** Every B2 subsystem must
    reproduce the oracle's saves, dumps, frames/palette and streams on the
    committed scripted routes. B1 is never linked into the B2 binary.
 
@@ -205,14 +206,14 @@ Module order, as vertical slices, each verified before the next:
 6. training/level-up, inventory, shops and the remaining screens;
 7. integration and the full scripted routes.
 
-Every slice is differential against B1 and the DOS oracle: byte-identical saves,
+Every slice is differential against B1 (`build/c/yt2game`): byte-identical saves,
 checkpoint dumps, framebuffer/palette logs, service streams and scripted
 playthroughs. A slice is done only when the B2-only build passes the same gate
 for that route.
 
 B2 is done when the product binary contains no B1 sources or generated code, and
-the committed routes pass with B1 used only as an oracle executable. B1 is never
-a fallback for missing B2 behavior.
+the committed routes pass with B1 (`build/c/yt2game`) used only as an oracle
+executable. B1 is never a fallback for missing B2 behavior.
 
 ### 3.3 C# — forward-looking port (after B2)
 
@@ -224,8 +225,10 @@ takes over the engine; the same replay tests run against it.
 
 ## 4. Verification spine
 
-- Oracle: DOSBox-X + original exe + `SBFMDRV.COM` + EMS/mouse/SB config;
-  save-states for retries.
+- Oracle (historical setup): DOSBox-X + original exe + `SBFMDRV.COM` +
+  EMS/mouse/SB config; save-states for retries. The B2 acceptance
+  comparator is B1 (`build/c/yt2game`) only; DOSBox/instrumented-original
+  captures are reference material, not a prerequisite for a B2 slice.
 - Instrumented uasm builds: scripted input (keystrokes/mouse) and checkpoint
   hashes (DS image, video window, key globals) written to files; identical
   scripts drive B1 and B2.
@@ -234,9 +237,10 @@ takes over the engine; the same replay tests run against it.
   checkpoint diffs.
 - Byte-comparable artifacts: save files, file outputs, palette/picture decode
   paths.
-- Sound: record the driver's OPL register-write stream in DOSBox-X; compare B1's
-  and B2's streams for identical music commands (also how the INT 00h protocol
-  gets black-boxed).
+- Sound/music: the B2 gate is `tests/port-music/run.sh`, which compares B1
+  `yt2game`'s first-track ordered tuples with B2's. DOSBox OPL/DRO captures
+  and asm-harness traces are B1 reference material only, not paired B1
+  equivalence for B2.
 - **Stream diffing**: instrumented original builds emit the same service-event
   stream (video deltas + palette, input, OPL writes, ticks) that the C engine
   emits; diffing streams localises translation bugs that checkpoint hashes only

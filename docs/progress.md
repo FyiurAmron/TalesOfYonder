@@ -4203,7 +4203,7 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     input at (240,114), folded prefix compare against the space-
     terminated answer; success sets the quest-bank bit and applies,
     cancel/wrong aborts silent). Message-only gates paint LOCKED.
-    Toll transfers (flags&0x4000) spend equipped items 9/15/12
+    Timer transfers (flags&0x4000) spend equipped items 9/15/12
     pool/pack/equipment-first with 9469-bit clearing; apply sets
     transfer_flags (new party field at header +0x1A), dest
     x/y/facing, music, the (0x62,0x53) scene remap, and relocates.
@@ -4406,7 +4406,7 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
     `c3bdd3054e55a1e0b57c9780654dc982`.
 - 2026-12-08 — M8/B2 general camp + ZZZ rest (fn_0E7B2):
   - Eligibility (sub_0EB80 + fn_0A111) as yt2_room_camp_allowed:
-    toll-transfer bit, view-column-46 blocked objects
+    timer-transfer bit, view-column-46 blocked objects
     (0x45/0x46/0x93/0x94), and the current-cell step-action table
     match all refuse with YOU CAN NOT REST HERE.
   - combat_camp_rest runs up to 8 hourly monster turns: formal
@@ -4862,6 +4862,9 @@ section numbers of `docs/porting.md` (the milestones and open items now live in
 
 - 2026-12-11 - Dialogue purchases charge the specified purse or item; failed
   payment leaves the record unapplied.
+
+- 2026-12-11 - The coverage index separates implementation references from
+  executable B1 comparisons. M8 remains open.
 
 - 2026-12-11 - M8/B2 intro gate against a fresh B1 log (menu div/countdown):
   - **fresh reference**: `build/c/yt2game --ticks 9000 --present-log`
