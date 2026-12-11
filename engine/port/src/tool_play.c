@@ -2249,10 +2249,13 @@ static void session_key(play_state *state, const yt2_input_event *event,
         }
         if (ascii == 'D') {
             /* The modal owns input (B1's fn_073E3 loop has no menu
-               path); silently consumed. */
+               path); silently consumed.  fn_0EBD6 likewise exits
+               at once while an item rides the cursor
+               (v_MouseCursor != 0): no menu opens. */
             if (state->have_combat &&
                 (state->combat.chest_open ||
-                 state->combat.chest_prompt)) {
+                 state->combat.chest_prompt ||
+                 state->combat.chest_cursor != 0u)) {
                 return;
             }
             /* B1's formal D (loc_06885) nests the menu with mask

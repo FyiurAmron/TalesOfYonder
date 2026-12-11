@@ -42,6 +42,23 @@ head at +0x1B0 is asserted explicitly).  The equipment-bag pick
 stage present is skipped (paperdoll repaint composition); its
 sfx window and all save/store bytes are asserted.
 
+NO/locked replace-click kernel (dump-verified against B1-C):
+after a confirm-NO or a locked buzz, B1-C's replace click is a
+no-op (the carried bag stays on the cursor; cf. the +8-offset
+MouseLeft capture in the post-dialog pack loop), so the camp
+menu stays shut (fn_0EBD6 cursor guard) and B1's files remain
+the staged doctor bytes, while B2's place-back lands and its
+menu save writes live state.  The scenario subject (pack cell
+and carried weight intact on both engines) is still asserted
+absolutely on both; the replace/menu-1 sfx windows and the
+save-name (+0x0..4) and roster0 flags (+0x350..1) bytes that
+only differ because B1 never saved are allowed per scenario.
+The equipment-bag YES takes the explore route (close the pack
+with the bag held, then the viewport trigger): the pack-loop
+trigger never opens dialog 4 for an equipment-origin bag in
+B1-C, while the explore fn_0A444 leg flushes exactly as
+expected (fn_0A35A is origin-agnostic).
+
     python3 engine/port/tests/dropflush_compare.py [--only a,b]
         [--b1 BIN] [--b2 BIN] [--work DIR]
 
@@ -230,6 +247,14 @@ def base_bag(data, free_head=0, bump=50, weight0=999):
     base_doctor(data, assigned=(1, 0, 0, 0))
     clear_roster0(data)
     char_put(data, 0, 0x118, weight0)   # carried_weight
+    # The 999 carried-weight sentinel exceeds the fixture's 500 carry
+    # capacity (current+maximum words at +0x56/+0x96).  The asm
+    # place-back verb (fn_1672C loc_168F8) buzzes when
+    # carried+held > capacity, so a NO/locked replace-click could
+    # never land; doctor a capacity that admits the sentinel so the
+    # return path is exercised in both engines.
+    char_put(data, 0, 0x56, 9999)
+    char_put(data, 0, 0x96, 9999)
     put(data, 0x1AE, bump)               # v_95FD bump word (file)
     put(data, 0x1B0, free_head)          # v_95FF free-list head
 
@@ -379,9 +404,21 @@ SCENARIOS = [
            23: rec_bytes(444, [(54, 9)]), 24: rec_bytes(555, [(54, 1)])},
           20, P8((0, 0), (54, 7)), E6(), 828)}),
     ("equip_bag_yes", M5, doc_equip_bag,
-     drop_yes_actions((55, 79)),
+     # Explore route (probe-verified in B1-C): the pack-loop trigger
+     # click never opens dialog 4 for an equipment-origin bag in
+     # B1-C (panel untouched, stores unflushed), while the explore
+     # gather's fn_0A444 leg (close pack with the bag held, then a
+     # viewport click) confirms and flushes exactly as expected.
+     # fn_0A35A itself is origin-agnostic (carried id+count only).
+     [key_act("P"), ("click", 55, 79, "pick"),
+      key_act("P", "close1"), TRIGGER, YES] + SAVE_ACTIONS,
      {"panel": ["drop-trigger"],
-      "skip_stages": ["pick", "YES", "close"],
+      "skip_stages": ["pick", "close1", "YES"],
+      # Explore-route trigger: the uncovered room viewport's shade
+      # phase differs by pacing (B1 tick vs B2 wall clock), shifting
+      # every viewport index by one level; the dialog panel (the
+      # stage subject) is asserted.
+      "stage_masks": {"drop-trigger": [(0, 0, 231, 143)]},
       "expect": _expect(
           {20: freed_bytes(21), 21: freed_bytes(0),
            24: rec_bytes(555, [(54, 1)])},
@@ -391,6 +428,8 @@ SCENARIOS = [
       ("click", 17, 17, "replace"), key_act("P", "close")] + SAVE_ACTIONS,
      {"panel": ["drop-trigger", "NO"],
       "skip_stages": ["NO", "replace", "close"],
+      "skip_sfx_stages": ["replace", "menu-1"],
+      "save_allow": {0, 1, 2, 3, 4, 0x350, 0x351},
       "expect": _expect(
           {20: rec_bytes(111, [(54, 3), (6, 21), (175, 1)]),
            21: rec_bytes(222, [(54, 2), (5, 22), (7, 1)]),
@@ -398,19 +437,22 @@ SCENARIOS = [
            23: rec_bytes(444, [(54, 9)]), 24: rec_bytes(555, [(54, 1)])},
           0, P8((4, 20), (54, 7)), E6(), 999)}),
     ("bag_locked_d1", M5, doc_bag_locked_d1, locked_actions((17, 17)),
-     {"skip_stages": ["drop-trigger", "close"],
-      "skip_sfx_stages": ["drop-trigger"],
+     {"skip_stages": ["drop-trigger", "close", "replace"],
+      "skip_sfx_stages": ["drop-trigger", "replace", "menu-1"],
+      "save_allow": {0, 1, 2, 3, 4, 0x350, 0x351},
       "expect": _expect({20: rec_bytes(31, [(47, 1)])},
                          0, P8((4, 20)), E6(), 999)}),
     ("bag_locked_d2", M5, doc_bag_locked_d2, locked_actions((17, 17)),
-     {"skip_stages": ["drop-trigger", "close"],
-      "skip_sfx_stages": ["drop-trigger"],
+     {"skip_stages": ["drop-trigger", "close", "replace"],
+      "skip_sfx_stages": ["drop-trigger", "replace", "menu-1"],
+      "save_allow": {0, 1, 2, 3, 4, 0x350, 0x351},
       "expect": _expect({20: rec_bytes(111, [(54, 1), (6, 21)]),
                           21: rec_bytes(17, [(30, 1)])},
                          0, P8((4, 20)), E6(), 999)}),
     ("bag_locked_d3", M5, doc_bag_locked_d3, locked_actions((17, 17)),
-     {"skip_stages": ["drop-trigger", "close"],
-      "skip_sfx_stages": ["drop-trigger"],
+     {"skip_stages": ["drop-trigger", "close", "replace"],
+      "skip_sfx_stages": ["drop-trigger", "replace", "menu-1"],
+      "save_allow": {0, 1, 2, 3, 4, 0x350, 0x351},
       "expect": _expect({20: rec_bytes(111, [(6, 21)]),
                           21: rec_bytes(222, [(5, 22)]),
                           22: rec_bytes(333, [(54, 5), (0, 0), (47, 1)])},

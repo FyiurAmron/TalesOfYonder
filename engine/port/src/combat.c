@@ -14917,7 +14917,12 @@ static int combat_formal_click(yt2_combat *combat, int x, int y, int right,
     }
     hit = chest_hit(formal_regions, 6u, x, y);
     if (hit == 1u) {
-        /* Viewport: fn_0A444 no-cursor ret + fn_135B2 engaged repaint. */
+        /* Viewport: fn_0A444 (no-cursor ret, dialog-4 confirm or
+           locked buzz when held) + fn_135B2 engaged repaint. */
+        if (combat->chest_cursor != 0u) {
+            (void)combat_try_drop_confirm(combat, present, context);
+            return YT2_STATUS_OK;
+        }
         return yt2_combat_repaint(combat, present, context);
     }
     if (hit == 2u) {
