@@ -2313,6 +2313,10 @@ static yt2_room_object *room_object_load(yt2_room *room, unsigned int id,
         obj->name[i] = (char)def[i];
     }
     obj->name[14] = 0;
+    for (i = 0u; i < 13u; i++) {
+        obj->name2[i] = (char)def[13u + i];
+    }
+    obj->name2[13] = 0;
     room_object_engage(room, obj, col);
     room_object_set_bit(room, id);
     {

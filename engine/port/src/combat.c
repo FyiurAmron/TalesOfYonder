@@ -1552,32 +1552,145 @@ static void combat_paint_award(yt2_combat *combat, uint8_t award[4][4])
 }
 
 /*
- * sub_137E9: one engaged name (two definition lines) at the panel
- * rows (0x57/0x7B/0x9F). The HP bar and status icon need v_9499
- * 0x37+, never observed here, and stay out.
+ * sub_137E9: one engaged name block at the panel rows
+ * (0x57/0x7B/0x9F): two definition lines, then by party mean
+ * survival (v_9499): HP bar at 0x37+ (sub_1374C), status icons
+ * at 0x4B+, status texts at 0x50+. Displayed status bits clear
+ * after painting (flags &= 0xFC1F).
  */
 static void combat_paint_engaged(yt2_combat *combat)
 {
     static const int rows[YT2_COMBAT_ENGAGED_MAX] = {0x57, 0x7B, 0x9F};
     yt2_room *room = combat->room;
+    yt2_party *party = room->party;
+    unsigned int avg = party->mean_survival;
     unsigned int i;
 
     for (i = 0u; i < YT2_COMBAT_ENGAGED_MAX; i++) {
         yt2_room_object *obj = &room->near_objects[i];
-        uint8_t color = 9u;
+        uint8_t color;
+        int y = rows[i];
 
         if (obj->id == 0u) {
             continue;
         }
+        room->f505e |= 0x100u;
+        color = 0xAAu;
         if ((obj->flags & 0x20u) == 0u) {
             color = 9u;
             if (combat->target == (int)i) {
                 color = 0x8Au;
             }
-        } else {
-            color = 0xAAu;
         }
-        yt2_text_draw(combat->surface, 0xF1, rows[i], obj->name, color);
+        yt2_text_draw(combat->surface, 0xF1, y, obj->name, color);
+        y += 6;
+        yt2_text_draw(combat->surface, 0xF1, y, obj->name2, color);
+        y += 6;
+        if (avg >= 0x37u) {
+            /* sub_1374C bar: 45 wide, 8 rows, 0x59 (0x5B when
+               overhealed), empty cells colour 6. */
+            unsigned int hp = obj->hp;
+            unsigned int maxhp = obj->hp_max;
+            uint8_t bar_color = 0x59u;
+            unsigned int filled = 1u;
+
+            if (hp == 0u) {
+                hp = 1u;
+            }
+            if (hp > maxhp) {
+                hp = maxhp;
+                bar_color = (uint8_t)(bar_color + 2u);
+            }
+            if (hp != 0u) {
+                unsigned int q = (100u * maxhp) / hp;
+
+                filled = q != 0u ? 4500u / q : 45u;
+                if (filled == 0u) {
+                    filled = 1u;
+                }
+                if (filled > 45u) {
+                    filled = 45u;
+                }
+            }
+            for (unsigned int r = 0u; r < 8u; r++) {
+                for (unsigned int c = 0u; c < 45u; c++) {
+                    combat->surface->pixels
+                        [(size_t)(y + (int)r) *
+                             combat->surface->stride +
+                         (size_t)(0xF1 + (int)c)] =
+                        c < filled ? bar_color : 6u;
+                }
+            }
+        }
+        if (avg >= 0x4Bu) {
+            static const unsigned int icon1_bits[2] = {0x4000u, 0x8000u};
+            static const unsigned int icon2_bits[2] = {0x1000u, 0x2000u};
+            static const unsigned int icon3_bits[2] = {0x0400u, 0x0800u};
+            unsigned int pics[3];
+            int x = 0xF1 + 0x2E;
+
+            pics[0] = (obj->flags & icon1_bits[0]) != 0u ? 7u
+                      : (obj->flags & icon1_bits[1]) != 0u ? 6u : 4u;
+            pics[1] = (obj->flags & icon2_bits[0]) != 0u ? 9u
+                      : (obj->flags & icon2_bits[1]) != 0u ? 8u : 4u;
+            pics[2] = (obj->flags & icon3_bits[0]) != 0u ? 13u
+                      : (obj->flags & icon3_bits[1]) != 0u ? 12u : 4u;
+            for (unsigned int k = 0u; k < 3u; k++) {
+                const yt2_picture_group *group =
+                    yt2_pictures_group(combat->pictures, 9u);
+                const uint8_t *pic =
+                    yt2_picture_data(combat->pictures, 9u, pics[k]);
+
+                if (group != NULL && pic != NULL) {
+                    yt2_surface_blit_transparent(
+                        combat->surface, x, y, pic, group->width,
+                        group->height, 0xFFu);
+                }
+                x += 9;
+            }
+        }
+        if (avg >= 0x50u) {
+            int sy = y + 9;
+
+            if ((obj->flags & 0x200u) != 0u) {
+                if ((obj->flags & 0x8000u) != 0u) {
+                    yt2_text_draw(combat->surface, 0xF1, sy, "POISONED",
+                                  color);
+                    sy += 6;
+                }
+                if ((obj->flags & 0x4000u) != 0u) {
+                    yt2_text_draw(combat->surface, 0xF1, sy, "DISEASED",
+                                  color);
+                }
+            } else if ((obj->flags & 0x100u) != 0u) {
+                if ((obj->flags & 0x2000u) != 0u) {
+                    yt2_text_draw(combat->surface, 0xF1, sy, "PARALYZED",
+                                  color);
+                    sy += 6;
+                }
+                if ((obj->flags & 0x1000u) != 0u) {
+                    yt2_text_draw(combat->surface, 0xF1, sy, "FROZEN",
+                                  color);
+                }
+            } else if ((obj->flags & 0x80u) != 0u) {
+                if ((obj->flags & 0x800u) != 0u) {
+                    yt2_text_draw(combat->surface, 0xF1, sy, "HEXED",
+                                  color);
+                    sy += 6;
+                }
+                if ((obj->flags & 0x400u) != 0u) {
+                    yt2_text_draw(combat->surface, 0xF1, sy, "CURSED",
+                                  color);
+                }
+            } else if ((obj->flags & 0x40u) != 0u) {
+                char line[32];
+
+                snprintf(line, sizeof(line), "HEALTH:%u/%u", obj->hp,
+                         obj->hp_max);
+                yt2_text_draw(combat->surface, 0xF1, sy, line, color);
+            }
+        }
+        obj->flags &= 0xFC1Fu;
     }
     /* The formal panel blanks the compass side panel (flat 4). */
     for (int y = 93; y <= 95; y++) {

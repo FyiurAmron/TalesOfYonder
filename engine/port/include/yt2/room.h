@@ -109,6 +109,7 @@ typedef struct yt2_room_object {
     uint16_t cooldown;          /* +0x1E: attack cooldown */
     char name[15]; /* +0x32: 14 definition bytes + NUL (byte 13 may
                     follow the NUL, like the shipped SPIDER) */
+    char name2[14]; /* +0x3F: second definition line (engaged paint) */
     uint16_t anim_base;         /* +0x4C: animation picture base */
     uint16_t species;           /* +0x4E: spell species gate (def +0x1C) */
     uint16_t hp_max;            /* +0x50: hit points at spawn */
