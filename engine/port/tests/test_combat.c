@@ -3930,6 +3930,48 @@ int test_combat(void)
         test_formal_free(&fix);
     }
 
+    /* LEARN grey-out (sub_1DDE1): a member who already knows the
+       spell is marked (overlay 8000h); picking him buzzes and the
+       item is kept; cancel clears the mark (sub_1DE24). */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->explore_flags |= 0x1000u;
+        party->pool[0].id = 680u;
+        party->pool[0].count = 1u;
+        fix.combat.quick_access[0].id = 680u;
+        fix.combat.quick_access[0].count = 1u;
+        party->roster[0].level = 5u;
+        party->roster[0].status |= 0x10u;
+        party->roster[0].spellbook[0] |= 0x0400u;
+        CHECK(yt2_combat_click(&fix.combat, 256, 35, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.spell_choice_open);
+        CHECK(yt2_combat_click(&fix.combat, 250, 134, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.dialogue_picker_open);
+        CHECK((party->roster[0].overlay & 0x8000u) != 0u);
+        CHECK(yt2_combat_click(&fix.combat, 24, 163, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.dialogue_picker_open);
+        CHECK(party->pool[0].id == 680u);
+        CHECK(yt2_combat_key(&fix.combat, 0x1Bu, test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(!fix.combat.dialogue_picker_open);
+        CHECK((party->roster[0].overlay & 0x8000u) == 0u);
+        test_formal_free(&fix);
+    }
+
     /* Lore (fn_1BBF0): Paundor's diary (635 -> record 1 @
        0x15211C, family 0x4000) opens at 78 lines and pages. */
     {
@@ -4229,6 +4271,45 @@ int test_combat(void)
             }
             CHECK(gold_now == 9999u - cost);
         }
+        test_formal_free(&fix);
+    }
+
+    /* Brown Potion temple exchange (loc_1B124): member pick,
+       chemistry 100 -> divisor 4; dialog-23 row y120 converts ore
+       (pay min(100,50)=50, receive 12 nuore) and consumes. */
+    {
+        test_formal fix;
+        unsigned int frames = 0u;
+        yt2_party *party;
+
+        if (!test_formal_init(&fix)) {
+            return test_failures == 0;
+        }
+        fix.room.f5064 &= (uint16_t)~0x1000u;
+        party = fix.room.party;
+        party->roster[0].pack[0].id = 28u;
+        party->roster[0].pack[0].count = 1u;
+        party->roster[0].current.skills.chemistry = 100u;
+        party->ore[2] = 0u;
+        party->ore[3] = 0x50u;
+        party->nuore[2] = 0u;
+        party->nuore[3] = 0u;
+        CHECK(yt2_combat_key(&fix.combat, 'P', test_present_count,
+                             &frames) == YT2_STATUS_OK);
+        CHECK(yt2_combat_click(&fix.combat, 10, 10, 2,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(fix.combat.dialogue_picker_open);
+        CHECK(fix.combat.picker_temple);
+        CHECK(yt2_combat_fkey(&fix.combat, 1u, test_present_count,
+                              &frames) == YT2_STATUS_OK);
+        CHECK(fix.combat.temple_choice_open);
+        CHECK(yt2_combat_click(&fix.combat, 260, 122, 0,
+                               test_present_count, &frames) ==
+              YT2_STATUS_OK);
+        CHECK(!fix.combat.temple_choice_open);
+        CHECK(party->ore[3] == 0u && party->nuore[3] == 0x12u);
+        CHECK(party->roster[0].pack[0].id == 0u);
         test_formal_free(&fix);
     }
 

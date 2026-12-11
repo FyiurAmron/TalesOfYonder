@@ -326,6 +326,9 @@ typedef struct yt2_combat {
     unsigned int picker_weapon_ax_base;
     unsigned int weapon_saved_member; /* fn_1C64A cached picker member */
     int picker_statleg; /* picker is an fn_1AEAE stat-leg use */
+    int picker_temple; /* picker is the Brown Potion temple exchange */
+    int temple_choice_open; /* dialog 23 ore/nuore choice */
+    unsigned int temple_member; /* roster slot for the exchange */
     unsigned int picker_lore_record_id;
     uint16_t picker_lore_row_word2;
     int drop_confirm_open; /* fn_0A444 dialog-4 ground-drop confirm */

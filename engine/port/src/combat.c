@@ -310,6 +310,9 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->picker_weapon_ax_base = 0u;
     combat->weapon_saved_member = 0u;
     combat->picker_statleg = 0;
+    combat->picker_temple = 0;
+    combat->temple_choice_open = 0;
+    combat->temple_member = 0u;
     combat->drop_confirm_open = 0;
     combat->picker_lore_record_id = 0u;
     combat->picker_lore_row_word2 = 0u;
@@ -3567,6 +3570,12 @@ static int combat_repaint_impl(yt2_combat *combat,
         /* Dialog 32 (fn_1DC94 row&0x200): USE ITEM? / LEARN SPELL? */
         yt2_text_draw(combat->surface, 240, 120, "USE ITEM?", 0x8Au);
         yt2_text_draw(combat->surface, 240, 132, "LEARN SPELL?", 0x8Au);
+    }
+    if (combat->temple_choice_open) {
+        /* Dialog 23 (Brown Potion exchange): YES at y126, NO y138. */
+        yt2_text_draw(combat->surface, 240, 96, "DO YOU WANT", 0x8Au);
+        yt2_text_draw(combat->surface, 240, 126, "    YES", 0xAAu);
+        yt2_text_draw(combat->surface, 240, 138, "    NO", 0x5Bu);
     }
     if (combat->cast_cursor_confirm || combat->drop_confirm_open) {
         /* Dialog 4 (cursor drop confirm) over the side panel. */
@@ -7003,6 +7012,99 @@ static int combat_spell_choice_click(yt2_combat *combat, int x, int y,
     return YT2_STATUS_OK;
 }
 
+/* Brown Potion exchange (loc_1B1C5/loc_1B195 + sub_1B2CC): pay
+   min(100, purse) of the primary currency, receive pay/divisor
+   (chemistry tiers) of the secondary; the potion is consumed. */
+static void combat_temple_convert(yt2_combat *combat, int ore_primary,
+                                  yt2_room_present_fn present,
+                                  void *context)
+{
+    yt2_party *party = combat->room->party;
+    yt2_character *member = &party->roster[combat->temple_member - 1u];
+    uint8_t *primary = ore_primary ? party->ore : party->nuore;
+    uint8_t *secondary = ore_primary ? party->nuore : party->ore;
+    uint32_t purse = combat_cast_bcd_value(primary);
+    uint32_t pay;
+    uint32_t amount;
+    unsigned int divisor;
+    char number[16];
+
+    combat->temple_choice_open = 0;
+    if (purse < 10u) {
+        static const char *const lines[4] = {"YOU MUST    ",
+                                             "HAVE AT     ",
+                                             "LEAST 10    ",
+                                             "UNITS.      "};
+
+        combat_dialog_text(combat, lines, 4u, present, context);
+        return;
+    }
+    pay = purse < 100u ? purse : 100u;
+    if (member->current.skills.chemistry >= 110u) {
+        divisor = 2u;
+    } else if (member->current.skills.chemistry >= 95u) {
+        divisor = 4u;
+    } else if (member->current.skills.chemistry >= 80u) {
+        divisor = 5u;
+    } else {
+        divisor = 10u;
+    }
+    amount = pay / divisor;
+    combat_cast_bcd_set(primary, purse - pay);
+    combat_cast_bcd_set(secondary,
+                        combat_cast_bcd_value(secondary) + amount);
+    chest_side_panel_clear(combat, 1);
+    yt2_text_draw(combat->surface, 240, 96,
+                  ore_primary ? "    NUORE" : "    MAGIC", 0x8Au);
+    yt2_text_draw(combat->surface, 240, 102,
+                  ore_primary ? "CREATED" : "ORE CREATED.", 0x8Au);
+    snprintf(number, sizeof(number), "%u", (unsigned int)amount);
+    yt2_text_draw(combat->surface, 240, 108, number, 0x0Fu);
+    combat_sfx(combat, 7u);
+    (void)combat_transfer_consume(combat, 0x1Cu);
+    for (unsigned int i = 0u; i < YT2_POOL_SLOTS; i++) {
+        combat->quick_access[i].id = party->pool[i].id;
+        combat->quick_access[i].count = party->pool[i].count;
+    }
+    combat_dialogue_save_party(combat);
+    (void)yt2_combat_repaint(combat, present, context);
+}
+
+/* Dialog 23 (0x8000-mode): click rows return table ids over
+   y120..143; the caller matches 5 (y120 row, ore primary) and 7
+   (y132 row, nuore primary) — the printed YES/NO rows return 6/8
+   and abort, as do Y/Enter (6) and N/ESC (8). Bug-compatible. */
+static int combat_temple_choice_click(yt2_combat *combat, int x, int y,
+                                      int right,
+                                      yt2_room_present_fn present,
+                                      void *context)
+{
+    if (right || x < 240 || x > 311) {
+        return YT2_STATUS_OK;
+    }
+    if (y >= 120 && y <= 125) {
+        combat_temple_convert(combat, 1, present, context);
+    } else if (y >= 132 && y <= 137) {
+        combat_temple_convert(combat, 0, present, context);
+    } else if (y >= 126 && y <= 143) {
+        combat->temple_choice_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    return YT2_STATUS_OK;
+}
+
+static int combat_temple_choice_key(yt2_combat *combat, unsigned int ascii,
+                                    yt2_room_present_fn present,
+                                    void *context)
+{
+    if (ascii == 'Y' || ascii == 'y' || ascii == 0x1Bu || ascii == 'N' ||
+        ascii == 'n' || ascii == '\r' || ascii == '\n') {
+        combat->temple_choice_open = 0;
+        return yt2_combat_repaint(combat, present, context);
+    }
+    return YT2_STATUS_OK;
+}
+
 /* fn_0A444 ground drop: validity gate (fn_15A56), then the
    dialog-4 confirm.  YES flushes container contents and clears
    the cursor (no ground spawn exists on the asm path). */
@@ -7330,6 +7432,17 @@ static void combat_item_use(yt2_combat *combat, unsigned int pack_member,
             } else {
                 (void)combat_password_target_begin(combat, 2, id,
                                                     present, context);
+            }
+        } else if (id == 0x1Cu) {
+            /* Brown Potion (word0 = 0): temple currency exchange
+               (loc_1B124): member pick, then dialog 23. */
+            combat->dialogue_picker_open = 1;
+            combat->dialogue_picker_itemuse = 1;
+            combat->picker_temple = 1;
+            combat->dialogue_picker_item = id;
+            combat->dialogue_picker_pack_member = pack_member;
+            if (present != NULL) {
+                present(context);
             }
         }
         return;
@@ -9883,6 +9996,8 @@ static int combat_dialogue_picker_cancel(yt2_combat *combat,
     combat->picker_lore_record_id = 0u;
     combat->picker_lore_row_word2 = 0u;
     combat->picker_statleg = 0;
+    combat->picker_temple = 0;
+    combat_learn_clear(combat);
     combat->picker_weapon_item_id = 0u;
     combat->picker_weapon_ax_base = 0u;
     return yt2_combat_repaint(combat, present, context);
@@ -10148,6 +10263,29 @@ static int combat_dialogue_picker_confirm(yt2_combat *combat,
                 (void)yt2_combat_repaint(combat, present, context);
             }
             return YT2_STATUS_OK;
+        }
+        if (combat->picker_temple) {
+            /* Brown Potion (loc_1B146): fit member, chemistry >= 65,
+               then the dialog-23 exchange choice. */
+            static const char *const low[3] = {"YOUR SKILL  ",
+                                               "IS NOT HIGH ",
+                                               "ENOUGH!     "};
+
+            if ((target->status & 0x1C40u) != 0u) {
+                combat_sfx(combat, 3u);
+                return YT2_STATUS_OK;
+            }
+            combat->picker_temple = 0;
+            combat->dialogue_picker_open = 0;
+            combat->dialogue_picker_itemuse = 0;
+            if (target->current.skills.chemistry < 0x41u) {
+                combat_dialog_text(combat, low, 3u, present, context);
+                return YT2_STATUS_OK;
+            }
+            combat->temple_member = slot;
+            combat->temple_choice_open = 1;
+            chest_side_panel_clear(combat, 1);
+            return yt2_combat_repaint(combat, present, context);
         }
         if (id == 0x20u) {
             /* fn_1AD22 lockpick: fit member only (unfit repicks),
@@ -13609,6 +13747,9 @@ int yt2_combat_key(yt2_combat *combat, unsigned int ascii,
     if (combat->password_target_open) {
         return combat_password_target_key(combat, ascii, present, context);
     }
+    if (combat->temple_choice_open) {
+        return combat_temple_choice_key(combat, ascii, present, context);
+    }
     if (combat->spell_choice_open) {
         return combat_spell_choice_key(combat, ascii, present, context);
     }
@@ -14641,6 +14782,10 @@ int yt2_combat_click(yt2_combat *combat, int x, int y, int right,
     if (combat->password_target_open) {
         return combat_password_target_click(combat, x, y, right, present,
                                             context);
+    }
+    if (combat->temple_choice_open) {
+        return combat_temple_choice_click(combat, x, y, right, present,
+                                          context);
     }
     if (combat->spell_choice_open) {
         return combat_spell_choice_click(combat, x, y, right, present,
