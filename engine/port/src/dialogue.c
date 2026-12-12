@@ -658,11 +658,9 @@ static int dialogue_skill_arm(const uint8_t *bytes, size_t size,
         /* sub_0CD5E copy, then the fn_09484 screen; the skill bit
            lands at close (fn_17F4E after sub_0CD36). */
         dialogue_copy_max_cur(speaker);
-        dialogue->bonus_points =
-            dialogue_pct(speaker->maximum.attributes.charisma, 13u);
-        if (dialogue->bonus_points > 15u) {
-            dialogue->bonus_points = 15u;
-        }
+        /* fn_09484's pool (v_0B28) still holds the price leg's
+           header multiplier (loc_0C010): the purchase sells that
+           many bonus points, unlike the train arm's CHA leg. */
         dialogue->bonus_skill_pending = 1;
         dialogue_skill_eligibility(dialogue, speaker);
         yt2_dialogue_apply(party, dialogue, keyword, quest_live);
@@ -712,6 +710,8 @@ static int dialogue_skill_arm(const uint8_t *bytes, size_t size,
             *cursor = '\0';
         }
         dialogue->price_visible = 1;
+        /* loc_0C010: v_0B28 (the fn_09484 pool) := header +0x18. */
+        dialogue->bonus_points = dialogue->price_multiplier;
         yt2_dialogue_build_menu(bytes, size, party, dialogue);
         dialogue_arm_state(dialogue, keyword);
         return 1;
@@ -769,9 +769,16 @@ static int dialogue_transport_arm(const uint8_t *bytes, size_t size,
                 speaker->transport[3] = 0u;
             }
             dialogue->transport_bought = 1;
+            /* loc_0C759's fn_171AE repaint retains the detail page
+               (fn_19636 lines stay, gold updated). */
+            dialogue->transport_info_visible = 1;
             dialogue_arm_state(dialogue, keyword);
             return 1;
         }
+        /* Plain fallthrough (e.g. DONE, type 0): fn_0C64F returns
+           and the fn_0CB2A loop applies + rebuilds the menu. */
+        yt2_dialogue_apply(party, dialogue, keyword, quest_live);
+        yt2_dialogue_build_menu(bytes, size, party, dialogue);
         dialogue_arm_state(dialogue, keyword);
         return 1;
     }
@@ -822,6 +829,11 @@ static int dialogue_transport_arm(const uint8_t *bytes, size_t size,
         dialogue_arm_state(dialogue, &saved);
         return 1;
     }
+    /* Plain fallthrough (e.g. DONE, type 0): fn_0C64F returns and
+       the fn_0CB2A loop applies the record + rebuilds the menu,
+       clearing flags_a so no topics remain. */
+    yt2_dialogue_apply(party, dialogue, keyword, quest_live);
+    yt2_dialogue_build_menu(bytes, size, party, dialogue);
     dialogue_arm_state(dialogue, keyword);
     return 1;
 }
@@ -3411,20 +3423,19 @@ void yt2_dialogue_paint(const uint8_t *bytes, size_t size,
         const char *name =
             yt2_dialogue_transport_name(dialogue->price_type);
 
+        /* loc_0C7F5 sets the text color to 0x0F for its lines. */
         yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y,
-                      "I WILL BUY YOUR", DIALOGUE_TEXT_COLOR);
+                      "I WILL BUY YOUR", 0x0Fu);
         if (name != NULL) {
-            yt2_text_draw(surface, 118, DIALOGUE_TEXT_Y, name,
-                          DIALOGUE_TEXT_COLOR);
+            yt2_text_draw(surface, 118, DIALOGUE_TEXT_Y, name, 0x0Fu);
         }
         yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y + 6, "FOR",
-                      DIALOGUE_TEXT_COLOR);
+                      0x0Fu);
         yt2_item_format_commas(number, sizeof(number),
                                dialogue_bcd_to_u32(dialogue->cost_bcd));
         yt2_text_draw(surface, 46, DIALOGUE_TEXT_Y + 6, number, 0x0Fu);
         yt2_text_draw(surface, DIALOGUE_TEXT_X, DIALOGUE_TEXT_Y + 18,
-                      "DO YOU WANT TO SELL IT NOW?",
-                      DIALOGUE_TEXT_COLOR);
+                      "DO YOU WANT TO SELL IT NOW?", 0x0Fu);
         yt2_text_draw(surface, 22, 115, "GOLD COINS:", DIALOGUE_TEXT_COLOR);
         yt2_item_format_commas(number, sizeof(number),
                                dialogue_bcd_to_u32(party->gold));

@@ -565,6 +565,9 @@ int test_dialogue(void)
         CHECK(yt2_dialogue_select(bytes, size, &party5, &dialogue, 3u, 1,
                                   &party5.roster[0]) == YT2_STATUS_OK);
         CHECK(party5.roster[0].skill_flags[0] == 0u);
+        /* loc_0C010: the pool is the header multiplier (2), not a
+           charisma percentage (the train arm's leg). */
+        CHECK(dialogue.bonus_points == 2u);
         CHECK(dialogue.bonus_skill_pending);
         yt2_dialogue_bonus_copy_back(&dialogue, &party5.roster[0]);
         CHECK(party5.roster[0].skill_flags[0] == 0x0200u); /* skill 7, B1 encoding */

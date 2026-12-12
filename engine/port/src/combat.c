@@ -343,6 +343,9 @@ int yt2_combat_init(yt2_combat *combat, yt2_room *room, yt2_save *save,
     combat->dialogue_buy_error = 0;
     combat->pack_open = 0u;
     combat->pack_current = 0u;
+    combat->pack_carried_member = 0u;
+    combat->pack_carried_slot = 0u;
+    combat->pack_carried_valid = 0;
     combat->panel_saved_pack = 0u;
     combat->panel_saved_pack_valid = 0;
     combat->pack_backdrop_valid = 0;
@@ -3705,10 +3708,15 @@ static int combat_repaint_impl(yt2_combat *combat,
         yt2_text_draw(combat->surface, 240, 120, "    YES", 0xAAu);
         yt2_text_draw(combat->surface, 240, 132, "    NO", 0x5Bu);
     }
-    if (combat->dialogue_open && !combat->dialogue_object &&
+    if (combat->dialogue_open &&
         combat->world != NULL && combat->room->party != NULL) {
-        /* fn_06EA4 wipes the side panel, then the modal paints. */
-        chest_side_panel_clear(combat, 1u);
+        /* fn_06EA4 wipes the side panel, then the modal paints.
+           Object modals (fn_0CCB9/fn_0AFBE) keep the dialogue over
+           the room and own the side panel (chest paint + receipts
+           repaint after this), so they skip the wipe. */
+        if (!combat->dialogue_object) {
+            chest_side_panel_clear(combat, 1u);
+        }
         if (combat->dialogue_bonus_open) {
             /* fn_09484: sheet panel + stat rows + bonus title/pool/close. */
             yt2_character *speaker = combat_dialogue_speaker(combat);
@@ -4840,8 +4848,10 @@ static void combat_gold_paint(yt2_combat *combat)
     }
     combat->room->f505e |= 0x100u;
     combat_bcd_format(combat->room->party->gold, purse, sizeof(purse));
-    /* fn_076AC draws opaque (v_0B26 = 0): the second paint over the
-       receipt's first purse line must erase leftover glyph pixels. */
+    /* fn_076AC draws opaque (v_0B26 = 0) over a wiped line: erase
+       the full purse row first so a shorter amount (982 over
+       1,000) leaves no trailing glyph pixels. */
+    chest_fill(combat, 241, 87, 72, 6);
     yt2_text_draw_opaque(combat->surface, 241, 87, "$", 0x8Au, 0x04u);
     yt2_text_draw_opaque(combat->surface, 247, 87, purse, 0x8Au, 0x04u);
 }
@@ -5220,6 +5230,7 @@ static int combat_pack_open(yt2_combat *combat, unsigned int member,
     if (combat->pack_open != 0u) {
         return YT2_STATUS_OK;
     }
+    combat->pack_carried_valid = 0;
     if (member != 0u) {
         unsigned int slot;
 
@@ -5282,8 +5293,13 @@ static int combat_pack_open(yt2_combat *combat, unsigned int member,
             pack_paint_member(combat, i);
         }
     }
-    /* Dialogue pack modes (fn_08668): the bottom instruction lines
-       over the side panel, opaque on background 4 (v_0B26 == 0). */
+    /* Dialogue pack modes (fn_08668): the purse line paints at
+       open, and the bottom instruction strip is wiped to
+       background 4 (x240-312, y160-194) under its opaque lines. */
+    if (combat->dialogue_pack_mode != 0u) {
+        combat_gold_paint(combat);
+        chest_fill(combat, 240, 160, 72, 35);
+    }
     if (combat->dialogue_pack_mode == 8u) {
         yt2_text_draw_opaque(combat->surface, 241, 167, "SPACEBAR TO",
                              0x7Bu, 0x04u);
@@ -5328,10 +5344,41 @@ static void pack_flush_member(yt2_combat *combat, unsigned int member)
     staged->flags = (uint16_t)(staged->flags & ~0xF000u);
 }
 
+/* Dialogue pack modes stage in place (fn_08763): write the staged
+   item back into its pack slot when the slot still stands empty. */
+static int combat_pack_slot_write(yt2_combat *combat, uint16_t id,
+                                  uint16_t count)
+{
+    yt2_party *party;
+    unsigned int slot;
+    yt2_character *character;
+
+    if (combat == NULL || combat->room == NULL ||
+        combat->room->party == NULL || !combat->pack_carried_valid ||
+        combat->pack_carried_member < 1u ||
+        combat->pack_carried_member > 4u ||
+        combat->pack_carried_slot >= YT2_CONTAINER_CELLS) {
+        return 0;
+    }
+    party = combat->room->party;
+    slot = party->assigned[combat->pack_carried_member - 1u];
+    if (slot == 0u || slot > YT2_ROSTER_SLOTS) {
+        return 0;
+    }
+    character = &party->roster[slot - 1u];
+    if (character->pack[combat->pack_carried_slot].id != 0u) {
+        return 0;
+    }
+    character->pack[combat->pack_carried_slot].id = id;
+    character->pack[combat->pack_carried_slot].count = count;
+    return 1;
+}
+
 static int combat_pack_close(yt2_combat *combat, unsigned int member,
                              yt2_room_present_fn present, void *context)
 {
     unsigned int i;
+    int was_dialogue_mode;
 
     if (combat == NULL || combat->room == NULL ||
         combat->room->party == NULL) {
@@ -5340,6 +5387,8 @@ static int combat_pack_close(yt2_combat *combat, unsigned int member,
     if (combat->pack_open == 0u) {
         return YT2_STATUS_OK;
     }
+    was_dialogue_mode = combat->dialogue_open &&
+                        combat->dialogue_pack_mode != 0u;
     combat_sfx(combat, 1u);
     for (i = 0u; i < YT2_POOL_SLOTS; i++) {
         combat->room->party->pool[i].id = combat->quick_access[i].id;
@@ -5367,6 +5416,34 @@ static int combat_pack_close(yt2_combat *combat, unsigned int member,
             (combat->room->party->explore_flags & 0x8FFFu) |
             combat->panel_saved_pack);
         combat->panel_saved_pack_valid = 0;
+    }
+    if (was_dialogue_mode) {
+        /* fn_08763 close (loc_08BE2): the staged item returns to
+           its slot, the entry record redisplays (its body buffer
+           survived the textless pack record), and fn_076AC
+           repaints the room side panel over the pack remnants. */
+        if (combat->chest_carried != 0u) {
+            (void)combat_pack_slot_write(combat, combat->chest_carried,
+                                         combat->chest_carried_count);
+            combat->chest_carried = 0u;
+            combat->chest_carried_count = 0u;
+            combat->chest_carried_weight = 0u;
+            combat->chest_cursor = 0u;
+            combat->paperdoll.carried = 0u;
+            combat->paperdoll.carried_count = 0u;
+            combat->paperdoll.carried_weight = 0u;
+            combat->paperdoll.cursor = 0u;
+        }
+        combat->pack_carried_valid = 0;
+        if (combat->world != NULL) {
+            yt2_dialogue_dispatch_record(combat->world->bytes,
+                                         combat->world->size,
+                                         combat->room->party,
+                                         &combat->dialogue, 1u,
+                                         (combat->room->f5060 & 0x40u) != 0u,
+                                         combat_dialogue_speaker(combat));
+        }
+        yt2_room_render(combat->room, combat->surface);
     }
     /* sub_09032's fn_06EA4 consumes the pending side panel, then the
        explore tail repaints with the compass (WEST over the
@@ -7725,6 +7802,9 @@ static int combat_pack_spacebar(yt2_combat *combat,
         }
         combat_cast_bcd_set(party->gold, gold - cost);
         combat->chest_carried = (uint16_t)(id + 1u);
+        /* The staged slot transforms in place (loc_08C97). */
+        (void)combat_pack_slot_write(combat, combat->chest_carried,
+                                     combat->chest_carried_count);
         combat->paperdoll.carried = combat->chest_carried;
         combat->chest_cursor = chest_def_icon(next);
         combat->paperdoll.cursor = combat->chest_cursor;
@@ -7778,17 +7858,19 @@ static int combat_pack_spacebar(yt2_combat *combat,
            word (the pristine subtype), count := 0. */
         combat->chest_carried = (uint16_t)combat->chest_carried_count;
         combat->chest_carried_count = 0u;
+        /* The staged slot swaps in place (sub_09206). */
+        (void)combat_pack_slot_write(combat, combat->chest_carried, 0u);
         combat->paperdoll.carried = combat->chest_carried;
         combat->paperdoll.carried_count = 0u;
         {
             /* Restage + receipt for the repaired item (sub_09206
-               tail): fn_0CD82 with count 0 leaves bx stale at the
-               new record (fn_02262(0) copies nothing), so the
-               staged repair cost is def(new id)+4 x mult. */
+               tail): fn_0CD82 with count 0 copies nothing
+               (fn_02262(0)), leaving the staged price zeroed, so
+               the receipt's COST line reads 0. */
             const uint8_t *new_def = NULL;
             yt2_character *member = NULL;
             unsigned int asi = combat->pack_current;
-            uint8_t staged2[4];
+            uint8_t staged2[4] = {0u, 0u, 0u, 0u};
             const uint8_t *price2 = NULL;
 
             if (asi >= 1u && asi <= YT2_PARTY_ASSIGNED_MAX &&
@@ -7798,13 +7880,6 @@ static int combat_pack_spacebar(yt2_combat *combat,
             if (combat_item(combat, combat->chest_carried, &new_def,
                             NULL) == YT2_STATUS_OK &&
                 new_def != NULL) {
-                uint32_t restage =
-                    (combat_cast_bcd_value(new_def + 4u) *
-                         combat->dialogue.price_multiplier +
-                     50u) /
-                    100u;
-
-                combat_cast_bcd_set(staged2, restage);
                 price2 = staged2;
                 combat->chest_cursor = chest_def_icon(new_def);
                 combat->paperdoll.cursor = combat->chest_cursor;
@@ -8233,12 +8308,37 @@ static int combat_pack_click(yt2_combat *combat, int x, int y, int right,
             (void)combat_try_drop_confirm(combat, present, context);
             return YT2_STATUS_OK;
         }
-        if (pack_pane_click(combat, combat->pack_current, x, y)) {
+        {
+            /* Dialogue pack modes stage the picked pack item in
+               place (fn_08763): remember its slot so SPACEBAR
+               transforms and close write it back. */
+            unsigned int hit_id = 0u;
+            unsigned int was_carried = combat->chest_carried;
+
+            if (combat->dialogue_pack_mode != 0u &&
+                combat->pack_current >= 1u && combat->pack_current <= 4u) {
+                hit_id = yt2_paperdoll_hit(
+                    pack_origins[combat->pack_current - 1u][0],
+                    pack_origins[combat->pack_current - 1u][1], x, y);
+            }
+            if (pack_pane_click(combat, combat->pack_current, x, y)) {
+                if (combat->dialogue_pack_mode != 0u) {
+                    if (combat->chest_carried == 0u) {
+                        combat->pack_carried_valid = 0;
+                    } else if (was_carried == 0u && hit_id >= 1u &&
+                               hit_id <= 8u) {
+                        combat->pack_carried_member =
+                            combat->pack_current;
+                        combat->pack_carried_slot = hit_id - 1u;
+                        combat->pack_carried_valid = 1;
+                    }
+                }
             yt2_room_paint_portraits(combat->room->party,
                                      combat->pictures, combat->surface);
             combat->member_page = 1;
             if (present != NULL) {
                 present(context);
+            }
             }
         }
         return YT2_STATUS_OK;
@@ -10715,11 +10815,17 @@ static int combat_dialogue_buy_redispatch(yt2_combat *combat,
         if (dialogue->transport_bought && status == YT2_STATUS_OK) {
             /* fn_1620A transports page after a transport purchase. */
             dialogue->transport_bought = 0;
-            return combat_member_page(combat, 1u, 4u, present, context, 1);
+            return combat_member_page(combat, 1u, 3u, present, context, 1);
         }
         if (dialogue->member_page_pending && status == YT2_STATUS_OK) {
             dialogue->member_page_pending = 0;
-            return combat_member_page(combat, 1u, 4u, present, context, 1);
+            /* fn_1620A returns at once with no transport bits set:
+               the detail page's side panel stays blank pre-buy. */
+            if (combat_dialogue_speaker(combat) != NULL &&
+                combat_dialogue_speaker(combat)->icon_sel != 0u) {
+                return combat_member_page(combat, 1u, 3u, present,
+                                           context, 1);
+            }
         }
         return status;
     }
@@ -10934,7 +11040,7 @@ static int combat_dialogue_bonus_close(yt2_combat *combat,
    then the fn_09484 bonus-spend screen while points remain). */
 static int combat_dialogue_train_dismiss(yt2_combat *combat,
                                          yt2_room_present_fn present,
-                                         void *context)
+                                         void *context, int side_rows)
 {
     yt2_dialogue *dialogue = &combat->dialogue;
     yt2_dialogue_keyword keyword;
@@ -10949,11 +11055,13 @@ static int combat_dialogue_train_dismiss(yt2_combat *combat,
     dialogue->train_cap_visible = 0;
     dialogue->train_spells_visible = 0;
     dialogue->train_congrats_visible = 0;
-    /* loc_0C21E: the bonus screen's side rows survive the dismiss
-       (no fn_06EA4 wipe until the next dispatch); the training
-       block painted at purchase is overwritten by them. */
+    /* loc_0C21E (train): the bonus screen's side rows survive the
+       dismiss (no fn_06EA4 wipe until the next dispatch); the
+       training block painted at purchase is overwritten by them.
+       The skill arm's close rebuilds the menu instead (loc_0BF9C
+       via fn_0B7A4), leaving the side panel blank. */
     dialogue->train_info_visible = 0;
-    dialogue->side_stats_visible = 1;
+    dialogue->side_stats_visible = side_rows;
     if (combat->world != NULL && combat->room->party != NULL &&
         yt2_dialogue_keyword_at(combat->world->bytes, combat->world->size,
                                 dialogue, dialogue->current,
@@ -10978,9 +11086,14 @@ static int combat_dialogue_bonus_close(yt2_combat *combat,
 {
     combat->dialogue_bonus_open = 0;
     /* sub_0CD36 copy-back (+ fn_17F4E skill set when pending). */
-    yt2_dialogue_bonus_copy_back(&combat->dialogue,
-                                 combat_dialogue_speaker(combat));
-    return combat_dialogue_train_dismiss(combat, present, context);
+    {
+        int skill = combat->dialogue.bonus_skill_pending;
+
+        yt2_dialogue_bonus_copy_back(&combat->dialogue,
+                                     combat_dialogue_speaker(combat));
+        return combat_dialogue_train_dismiss(combat, present, context,
+                                             !skill);
+    }
 }
 
 /* Bonus spend/refund click (fn_09484 loc_09598). */
@@ -12905,7 +13018,7 @@ static int combat_dialogue_key(yt2_combat *combat, unsigned int ascii,
         return combat_dialogue_riddle_key(combat, ascii, present, context);
     }
     if (dialogue->state == YT2_DIALOGUE_TRAIN_WAIT) {
-        return combat_dialogue_train_dismiss(combat, present, context);
+        return combat_dialogue_train_dismiss(combat, present, context, 1);
     }
     if (dialogue->state == YT2_DIALOGUE_CHALLENGE_WAIT) {
         return combat_dialogue_challenge_dismiss(combat, present, context);
@@ -12979,11 +13092,17 @@ static int combat_dialogue_key(yt2_combat *combat, unsigned int ascii,
         if (dialogue->transport_bought && status == YT2_STATUS_OK) {
             /* fn_1620A transports page after a transport purchase. */
             dialogue->transport_bought = 0;
-            return combat_member_page(combat, 1u, 4u, present, context, 1);
+            return combat_member_page(combat, 1u, 3u, present, context, 1);
         }
         if (dialogue->member_page_pending && status == YT2_STATUS_OK) {
             dialogue->member_page_pending = 0;
-            return combat_member_page(combat, 1u, 4u, present, context, 1);
+            /* fn_1620A returns at once with no transport bits set:
+               the detail page's side panel stays blank pre-buy. */
+            if (combat_dialogue_speaker(combat) != NULL &&
+                combat_dialogue_speaker(combat)->icon_sel != 0u) {
+                return combat_member_page(combat, 1u, 3u, present,
+                                           context, 1);
+            }
         }
         return status;
     }
@@ -13051,7 +13170,7 @@ static int combat_dialogue_click(yt2_combat *combat, int x, int y, int right,
         return YT2_STATUS_OK;
     }
     if (dialogue->state == YT2_DIALOGUE_TRAIN_WAIT) {
-        return combat_dialogue_train_dismiss(combat, present, context);
+        return combat_dialogue_train_dismiss(combat, present, context, 1);
     }
     if (dialogue->state == YT2_DIALOGUE_CHALLENGE_WAIT) {
         return combat_dialogue_challenge_dismiss(combat, present, context);
@@ -13136,11 +13255,17 @@ static int combat_dialogue_click(yt2_combat *combat, int x, int y, int right,
         if (dialogue->transport_bought && status == YT2_STATUS_OK) {
             /* fn_1620A transports page after a transport purchase. */
             dialogue->transport_bought = 0;
-            return combat_member_page(combat, 1u, 4u, present, context, 1);
+            return combat_member_page(combat, 1u, 3u, present, context, 1);
         }
         if (dialogue->member_page_pending && status == YT2_STATUS_OK) {
             dialogue->member_page_pending = 0;
-            return combat_member_page(combat, 1u, 4u, present, context, 1);
+            /* fn_1620A returns at once with no transport bits set:
+               the detail page's side panel stays blank pre-buy. */
+            if (combat_dialogue_speaker(combat) != NULL &&
+                combat_dialogue_speaker(combat)->icon_sel != 0u) {
+                return combat_member_page(combat, 1u, 3u, present,
+                                           context, 1);
+            }
         }
         return status;
     }

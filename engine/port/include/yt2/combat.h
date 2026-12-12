@@ -253,6 +253,12 @@ typedef struct yt2_combat {
        member (B1 v_50C0) is 1..4 while open. */
     unsigned int pack_open;
     unsigned int pack_current;
+    /* Dialogue pack modes stage (not carry) the picked pack item:
+       the member (1..4) and pack slot it came from, so SPACEBAR
+       transforms and close restore write the slot back. */
+    unsigned int pack_carried_member;
+    unsigned int pack_carried_slot;
+    int pack_carried_valid;
     /* Dialogue modal (fn_07C4A): nonzero while a talk session runs;
        the session state lives in dialogue. */
     int dialogue_open;

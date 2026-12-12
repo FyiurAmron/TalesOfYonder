@@ -4215,7 +4215,7 @@ int test_combat(void)
         CHECK(fix.combat.chest_carried == 530u);
         CHECK(fix.combat.chest_carried_count == 0u);
         {
-            /* Restaged receipt: COST label + def(530) restage price. */
+            /* Restaged receipt: COST label + zeroed amount. */
             char amount[16];
             struct {
                 const char *text;
@@ -4223,7 +4223,9 @@ int test_combat(void)
                 uint8_t color;
             } expect_lines[2];
 
-            snprintf(amount, sizeof(amount), "%u", (unsigned int)cost);
+            /* fn_0CD82 count-0 restage leaves the staged price
+               zeroed: the receipt's COST amount reads 0 (B1). */
+            snprintf(amount, sizeof(amount), "0");
             expect_lines[0].text = "COST:";
             expect_lines[0].y = 144u;
             expect_lines[0].color = 0x8Au;
